@@ -1,0 +1,25 @@
+#!/bin/sh
+# Keeps main pull-request-only. git runs this before every push and feeds it one line per ref:
+#   <local ref> <local sha> <remote ref> <remote sha>
+# Turned on by `pnpm install` (scripts/team/install-hooks.sh sets core.hooksPath).
+
+blocked=0
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    blocked=1
+  fi
+done
+
+if [ "$blocked" = "1" ]; then
+  if [ "${ALLOW_MAIN_PUSH:-}" = "1" ]; then
+    echo "Pushing to main because ALLOW_MAIN_PUSH=1. Say why in the pull request." >&2
+    exit 0
+  fi
+  cat >&2 <<'MSG'
+Pushing straight to main is blocked in this repo.
+Changes reach main through a pull request: use /build in Claude, or push your branch and run `gh pr create`.
+Emergency only: ALLOW_MAIN_PUSH=1 git push ... (say why).
+MSG
+  exit 1
+fi
+exit 0

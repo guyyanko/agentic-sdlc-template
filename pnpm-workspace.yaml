@@ -1,0 +1,13 @@
+packages:
+  - apps/*
+  - packages/*
+allowBuilds:
+  esbuild: true
+# host may run a newer Node; CI uses the exact version in .node-version.
+engineStrict: false
+saveExact: true
+# A package version must be at least one day old (1440 minutes) before pnpm installs it: a
+# poisoned release is usually found and pulled within hours. pnpm also re-checks the lockfile's
+# entries on install, so a too-young version fails the install; wait a day, or (only for an urgent
+# security fix) name it under minimumReleaseAgeExclude.
+minimumReleaseAge: 1440

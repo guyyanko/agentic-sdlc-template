@@ -1,0 +1,45 @@
+# Several builders at once (optional)
+
+## Summary
+- The method assumes one person. Read this page only when two or more people build the same project, each on their own computer.
+- They meet on GitHub: `main` through pull requests, and the pushed `build/*` branches. The request folders stay local, so people also talk to each other.
+- A request is claimed by pushing its branch. `request.sh overlap` shows what the others' branches change.
+- Only one request at a time changes the database schema: it holds a claim.
+
+## Claiming
+`bash scripts/team/request.sh new <slug>` pushes `build/<id>` at once, so the others see the request from its first minute. It refuses when the branch exists here or on `origin`. A branch belongs to whoever started it: never change or close someone else's request.
+
+Two people can still start the same work under different names. Say what you are starting before you start it.
+
+## Seeing each other's work
+Run it at the start of a request and again before "go" and before the pull request:
+
+```bash
+bash scripts/team/request.sh overlap <id>
+```
+
+It lists the other open `build/*` branches on GitHub, the parts of the repo each changes, any claim, and (once your request has code) the files both change, as `SHARED` lines. `--files` lists every file. Branches are pushed when a request starts and after every merged task, so it is at most one task behind.
+
+## Who goes first
+Where two requests change the same file, one goes first: by default the one whose branch was pushed first. The later one puts its tasks on those files in a later group, "starts after <their id> merges", and says so in its plan. The same area but different files: go, and name the neighbour in the brief. Whoever merges second merges over the first.
+
+## The database schema claim
+Numbered migrations that merge out of order can be skipped in production without any error. So before a task that changes the schema:
+
+```bash
+bash scripts/team/request.sh claim <id> db-schema
+```
+
+GitHub accepts exactly one claimant. The other gets `REFUSED claimed <their id>` and plans its schema task after that request merges, then runs `bash scripts/team/request.sh sync <id>` and only then generates its migration. `claim <id> db-schema --release` gives it back; `request.sh close` releases it too. A migration is never fixed by hand-editing the journal: delete it and generate it again.
+
+## Handing a request over
+Rare, and explicit.
+
+- **The giver:** integrates every approved task; finishes or drops the tasks in flight (task branches never leave the computer); writes `handoffs/<n>.md` from `templates/handoff.md` (what is merged, what was dropped, what is left); runs `bash scripts/team/request.sh push <id>`; sends the handoff file to the taker (it is not in git); then runs `bash scripts/team/request.sh close <id> --handover`.
+- **The taker:** runs `bash scripts/team/request.sh adopt <id>`, puts the handoff file into the new folder's `handoffs/`, and runs `/build resume <id>`. The planner plans what is left, numbering new tasks after the highest one already merged. Ask the giver for `spec.md`, `design.md` and `plan.md` if they help.
+- Taking it back later: `bash scripts/team/request.sh adopt <id> --again`.
+
+## Keeping up
+Keep requests small and merge them soon. `bash scripts/team/request.sh sync <id>` merges the new `main` into the request branch and runs the checks ([protocol.md](protocol.md) section 8). Run it when a request you waited for merges, and on a request more than three days old. A red `main` stops everyone: whoever merged last fixes it first.
+
+The ruleset on GitHub (`docs/runbooks/github-setup.md`) is the real guard of `main`; with several builders, set it up. Decision ids (`D-1`, `D-2`, ...) take the next free number at merge: if two took the same one, the second renumbers.

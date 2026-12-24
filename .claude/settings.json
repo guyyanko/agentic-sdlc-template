@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "worktree": {
+    "baseRef": "head"
+  },
+  "extraKnownMarketplaces": {
+    "heydamir": {
+      "source": {
+        "source": "github",
+        "repo": "heydamir/unslop",
+        "ref": "896748a3220f50b16070b065941d9abba9e9b4f3"
+      },
+      "autoUpdate": false
+    },
+    "egm": {
+      "source": {
+        "source": "github",
+        "repo": "google/elephant-goldfish-model",
+        "ref": "c78ce56752ee0b15feacc182cb7cd92c4e58b0e8"
+      },
+      "autoUpdate": false
+    }
+  },
+  "enabledPlugins": {
+    "unslop@heydamir": true,
+    "egm@egm": true,
+    "vercel@claude-plugins-official": false,
+    "swift-lsp@claude-plugins-official": false
+  },
+  "permissions": {
+    "deny": [
+      "Bash(docker compose down -v*)",
+      "Bash(docker compose down --volumes*)",
+      "Bash(docker volume rm*)",
+      "Bash(docker volume prune*)",
+      "Bash(docker system prune*)",
+      "Bash(git push origin main*)",
+      "Bash(git push origin HEAD:main*)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git push*--no-verify*)",
+      "Bash(git push*:main*)",
+      "Bash(git push*refs/heads/main*)",
+      "Bash(git -c core.hooksPath*)",
+      "Bash(terraform apply*)",
+      "Bash(terraform destroy*)",
+      "Read(./.env)",
+      "Read(./.env.local)",
+      "Read(./.env.development)",
+      "Read(./.env.production)",
+      "Read(./.env.test)",
+      "Bash(*scripts/snapshot.mjs*)",
+      "Bash(*scripts/story.mjs*)",
+      "Bash(node snapshot.mjs*)",
+      "Bash(node story.mjs*)"
+    ]
+  }
+}

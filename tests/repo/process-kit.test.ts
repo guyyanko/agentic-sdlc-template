@@ -1,0 +1,488 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+// The team kit is prose that agents follow to the letter, so a wrong path or a role that does not
+// exist sends an agent nowhere. These tests keep the kit's references true.
+
+const root = join(import.meta.dirname, "..", "..");
+const read = (rel: string) => readFileSync(join(root, rel), "utf8");
+
+function walk(dir: string): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(join(root, dir))) {
+    const rel = `${dir}/${name}`;
+    if (statSync(join(root, rel)).isDirectory()) out.push(...walk(rel));
+    else if (name.endsWith(".md")) out.push(rel);
+  }
+  return out;
+}
+
+const KIT_DOCS = [
+  "CLAUDE.md",
+  "ORCHESTRATE.md",
+  "CONTRIBUTING.md",
+  "README.md",
+  ...walk("docs/process"),
+  ...walk(".claude/agents"),
+  ...walk(".claude/skills"),
+];
+
+const PLANNING_ROLES = ["product-manager", "ux-designer", "lead-planner"];
+
+// The line every role and prompt carries: the request's big picture is the coordinator's alone.
+const COORDINATOR_ONLY =
+  "You never edit `board.md`, `needs-user.md` or the backlog; the coordinator does.";
+
+const promptBlocks = (prompts: string) => [
+  ...prompts.matchAll(/## [^\n]*`subagent_type: "([a-z-]+)"[^\n]*\n+```\n([\s\S]*?)\n```/g),
+];
+
+const ROLES = [
+  "product-manager",
+  "ux-designer",
+  "lead-planner",
+  "developer",
+  "reviewer",
+  "gate-checker",
+  "product-walker",
+];
+
+/** Repo paths written in backticks that look like real files: no placeholders, no globs. */
+function pathsIn(text: string): string[] {
+  const found = new Set<string>();
+  const re =
+    /`((?:docs|scripts|\.claude|\.githooks|\.github|infra|packages|apps|tests)\/[A-Za-z0-9_./-]+)`/g;
+  for (const m of text.matchAll(re)) {
+    const p = (m[1] as string).replace(/[.,]$/, "");
+    if (p.includes("...") || p.endsWith("/")) continue;
+    // A builder's own, git-ignored settings file: it exists only on their machine.
+    if (p === ".claude/settings.local.json") continue;
+    // Written by the first product definition; the kit checks whether it is there.
+    if (p === "docs/product/definition.md") continue;
+    found.add(p);
+  }
+  return [...found];
+}
+
+describe("the kit's references", () => {
+  it("names only files and folders that exist", () => {
+    const missing: string[] = [];
+    for (const doc of KIT_DOCS) {
+      for (const p of pathsIn(read(doc))) {
+        if (!existsSync(join(root, p))) missing.push(`${doc}: ${p}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it("would notice a missing file (positive control)", () => {
+    expect(pathsIn("see `docs/process/no-such-file.md` and `scripts/team/request.sh`.")).toEqual([
+      "docs/process/no-such-file.md",
+      "scripts/team/request.sh",
+    ]);
+    expect(existsSync(join(root, "docs/process/no-such-file.md"))).toBe(false);
+  });
+});
+
+describe("roles", () => {
+  it("has exactly the seven role files, each unable to delegate", () => {
+    const files = readdirSync(join(root, ".claude/agents")).sort();
+    expect(files).toEqual(ROLES.map((r) => `${r}.md`).sort());
+    for (const role of ROLES) {
+      const text = read(`.claude/agents/${role}.md`);
+      expect(text, role).toMatch(new RegExp(`^---\\nname: ${role}\\n`));
+      expect(text, role).toMatch(/\ndisallowedTools: Agent\n/);
+    }
+  });
+
+  it("isolates only the developer in a worktree", () => {
+    for (const role of ROLES) {
+      const isolated = /\nisolation: worktree\n/.test(read(`.claude/agents/${role}.md`));
+      expect(isolated, role).toBe(role === "developer");
+    }
+  });
+
+  it("gives every role the return contract", () => {
+    for (const role of ROLES) {
+      const text = read(`.claude/agents/${role}.md`);
+      for (const line of ["STATUS: ", "REF: ", "BRANCH: ", "REPORT: ", "CHECKS: ", "NOTE: "]) {
+        expect(text, `${role} ${line}`).toContain(`\n${line}`);
+      }
+    }
+  });
+
+  it("leaves the big-picture files to the coordinator, in every role and every prompt", () => {
+    for (const role of ROLES) {
+      const text = read(`.claude/agents/${role}.md`);
+      expect(text, role).toContain("\n## Files\n");
+      expect(text, role).toContain(COORDINATOR_ONLY);
+      expect(text, role).not.toContain("mcp__linear__");
+    }
+    // The delegation prompts say the same: one block per role, each pasting the FILES paragraph.
+    const prompts = read(".claude/skills/build/prompts.md");
+    const blocks = promptBlocks(prompts);
+    expect(blocks.map((m) => m[1]).sort()).toEqual([...ROLES].sort());
+    for (const m of blocks) expect(m[2], m[1]).toContain("<FILES>");
+    expect(prompts.match(/\nFILES:\n\n```\n([\s\S]*?)\n```/)?.[1]).toContain(COORDINATOR_ONLY);
+    expect(read("docs/process/safety.md")).toContain(
+      "Do not edit `board.md`, `needs-user.md` or the backlog; the coordinator does.",
+    );
+  });
+
+  it("tells every role that reads code to use the code graph first", () => {
+    for (const role of ["lead-planner", "developer", "reviewer", "gate-checker"]) {
+      expect(read(`.claude/agents/${role}.md`), role).toContain("Use the codegraph tools first");
+    }
+  });
+
+  it("delegates in /build only to roles that exist", () => {
+    const prompts = read(".claude/skills/build/prompts.md");
+    const used = [...prompts.matchAll(/subagent_type: "([a-z-]+)"/g)].map((m) => m[1] as string);
+    expect(used.length).toBeGreaterThan(0);
+    for (const role of used) expect(ROLES, role).toContain(role);
+    for (const role of ROLES) expect(used, role).toContain(role);
+  });
+});
+
+describe("task tracking in local files", () => {
+  const board = () => read("docs/process/board.md");
+  const skill = () => read(".claude/skills/build/SKILL.md");
+
+  it("keeps a state file the kit does not use out of it", () => {
+    const offenders = KIT_DOCS.filter((doc) => read(doc).includes("state.json"));
+    expect(offenders).toEqual([]);
+  });
+
+  it("names the files of the big picture the same way in board.md and in /build", () => {
+    for (const text of [board(), skill()]) {
+      for (const file of ["request.md", "board.md", "needs-user.md", ".build/backlog.md"]) {
+        expect(text).toContain(file);
+      }
+    }
+  });
+
+  it("lists the same task statuses in board.md and in /build", () => {
+    for (const status of ["todo", "dev", "review", "merged", "failed", "blocked"]) {
+      expect(board(), status).toContain(`\`${status}\``);
+      expect(skill(), status).toContain(`\`${status}\``);
+    }
+  });
+
+  it("names in /build every kind and size that request.sh accepts", () => {
+    const script = read("scripts/team/request.sh");
+    for (const name of ["KIND_RE", "SIZE_RE"]) {
+      const values = script.match(new RegExp(`${name}='\\^\\(([a-z|-]+)\\)\\$'`))?.[1]?.split("|");
+      expect(values?.length, name).toBeGreaterThan(2);
+      for (const value of values ?? []) {
+        expect(skill(), value).toMatch(new RegExp(`(?<![a-z-])${value}(?![a-z-])`));
+      }
+    }
+  });
+
+  it("makes the request folder the protocol describes", () => {
+    const protocol = read("docs/process/protocol.md");
+    const script = read("scripts/team/request.sh");
+    expect(protocol).toContain("\n.build/requests/<id>/\n");
+    expect(script).toContain('echo "$ROOT/.build/requests/$1"');
+    for (const dir of ["tasks", "reports", "reviews", "handoffs", "logs"]) {
+      expect(protocol, dir).toMatch(new RegExp(`\\n  ${dir}/`));
+      expect(script, dir).toContain(`"$dir/${dir}"`);
+    }
+  });
+
+  it("has every template that board.md says a file is written from", () => {
+    const named = [...board().matchAll(/`templates\/([a-z-]+\.md)`/g)].map((m) => m[1] as string);
+    expect(named.length).toBeGreaterThan(5);
+    for (const t of named) {
+      expect(existsSync(join(root, "docs/process/templates", t)), t).toBe(true);
+    }
+  });
+
+  it("ends the pull request body with the request's id", () => {
+    for (const file of ["docs/process/templates/pr-body.md", ".github/pull_request_template.md"]) {
+      expect(read(file).trimEnd(), file).toMatch(/\nRequest: <id>$/);
+    }
+  });
+});
+
+describe("the product definition mode", () => {
+  const template = read("docs/process/templates/product-definition.md");
+  const prompts = read(".claude/skills/build/prompts.md");
+  const role = read(".claude/agents/product-manager.md");
+  const roleSection = role.slice(
+    role.indexOf("## Product definition\n"),
+    role.indexOf("## Do not\n"),
+  );
+  it("has the product manager fill a table of what the product must do", () => {
+    const start = prompts.indexOf("Mode: product definition.");
+    expect(start).toBeGreaterThan(0);
+    const variant = prompts.slice(start, prompts.indexOf("\n```", start));
+    expect(variant).toMatch(/what the product must do[^.]*table/i);
+    expect(roleSection).toMatch(/What the product must do:\*\* a table/);
+    const section = template.slice(template.indexOf("\n## What the product must do\n"));
+    expect(section.slice(0, section.indexOf("\n## ", 5))).toMatch(/\n\| Capability \|/);
+  });
+
+  it("has a template with every section the lead planner and the person need", () => {
+    for (const heading of [
+      "Who it is for",
+      "The experience, end to end",
+      "What the product must do",
+      "First version",
+      "Milestones",
+      "What the stack must allow",
+      "Questions for the person",
+    ]) {
+      expect(template, heading).toContain(`\n## ${heading}\n`);
+    }
+    expect(read(".claude/agents/lead-planner.md")).toContain("What the stack must allow");
+    expect(prompts).toContain('"What the stack must allow" list');
+  });
+
+  it("is reachable from /build, through a step list that uses its template and file", () => {
+    expect(read(".claude/skills/build/SKILL.md")).toContain('"Product definition" in `sizes.md`');
+    const sizes = read(".claude/skills/build/sizes.md");
+    const start = sizes.indexOf("\n## Product definition\n");
+    expect(start).toBeGreaterThan(0);
+    const steps = sizes.slice(start, sizes.indexOf("\n## Spike\n"));
+    expect(steps).toContain("REQ_DIR/definition.md");
+    for (const r of PLANNING_ROLES) expect(steps, r).toContain(`\`${r}\``);
+    expect(prompts).toContain("docs/process/templates/product-definition.md");
+  });
+
+  it("has a REF word of its own in every copy of the return contract", () => {
+    for (const doc of ["docs/process/protocol.md", ".claude/skills/build/prompts.md"]) {
+      expect(read(doc), doc).toMatch(/\nREF: <id>\/<[^\n]*\| definition \|/);
+    }
+    expect(role).toContain("\nREF: <id>/<spec | definition>\n");
+  });
+});
+
+describe("the UI design skill (Unslop)", () => {
+  const SKILL_LINE = "**UI design skill: Unslop (`unslop:unslop`).**";
+  const skillLines = (text: string) => text.split("\n").filter((l) => l.startsWith(SKILL_LINE));
+  // Built at run time so this file never holds the old misspelling.
+  const OLD_NAME = `${"Unslo"}${"pe"}`;
+  const OLD_SLOT = `(${"slot"}:`;
+  const hasOldWording = (text: string) => text.includes(OLD_NAME) || text.includes(OLD_SLOT);
+  const pasteBlock = () => {
+    const safety = read("docs/process/safety.md");
+    return safety.slice(safety.indexOf("## Block to paste into a brief"));
+  };
+
+  it("is one line in the designer's role and one in the process README, saying who must load it", () => {
+    for (const doc of [".claude/agents/ux-designer.md", "docs/process/README.md"]) {
+      const lines = skillLines(read(doc));
+      expect(lines, doc).toHaveLength(1);
+      expect(lines[0], doc).toMatch(/designer|you and/i);
+      expect(lines[0], doc).toMatch(
+        /developers? of (every )?screen task|`developer` of every screen/,
+      );
+      expect(lines[0], doc).toContain("must load it");
+      expect(lines[0], doc).toContain("plugins.md");
+    }
+  });
+
+  it("names no slot and no misspelling any more", () => {
+    for (const doc of KIT_DOCS) {
+      expect(hasOldWording(read(doc)), doc).toBe(false);
+    }
+  });
+
+  it("forbids running Unslop's scripts and giving it only a live-site link, in the designer, developer and paste-in rules", () => {
+    const where = {
+      "ux-designer.md": read(".claude/agents/ux-designer.md"),
+      "developer.md": read(".claude/agents/developer.md"),
+      "safety.md paste-in block": pasteBlock(),
+    };
+    for (const [name, text] of Object.entries(where)) {
+      expect(text, name).toMatch(
+        /never run any (of its scripts|script of the unslop plugin)[^\n]*snapshot\.mjs[^\n]*story\.mjs/i,
+      );
+      expect(text, name).toMatch(/(never|or) give it only a (link to a )?live[ -]site/i);
+    }
+  });
+
+  it("tells the designer and the developer the approval, precedence, no-install and not-installed rules", () => {
+    for (const doc of [".claude/agents/ux-designer.md", ".claude/agents/developer.md"]) {
+      const text = read(doc);
+      expect(text, doc).toMatch(/person's approval|approved the direction with "go"/i);
+      expect(text, doc).toMatch(/docs\/design\/[^\n]*\bwin/i);
+      expect(text, doc).toMatch(/never install/i);
+      expect(text, doc).toMatch(/not installed/i);
+    }
+    expect(read(".claude/agents/developer.md")).toMatch(/NOTE[^\n]*unslop not installed/i);
+  });
+
+  it("has an Outside plugins section in safety.md and an Unslop check in the reviewer's role", () => {
+    const safety = read("docs/process/safety.md");
+    const start = safety.indexOf("\n## Outside plugins\n");
+    expect(start).toBeGreaterThan(0);
+    expect(start).toBeLessThan(safety.indexOf("\n## Shared scratchpad\n"));
+    const section = safety.slice(start, safety.indexOf("\n## Shared scratchpad\n"));
+    expect(section).toMatch(/never run any script of the unslop plugin/i);
+    expect(section).toMatch(/never start an egm skill/i);
+    expect(section).toMatch(/never install/i);
+    const bullet = read(".claude/agents/reviewer.md")
+      .split("\n")
+      .filter((l) => l.includes("unslop:unslop"));
+    expect(bullet).toHaveLength(1);
+    expect(bullet[0]).toContain("snapshot.mjs");
+    expect(bullet[0]).toContain("request_changes");
+  });
+
+  it("gives the designer a Direction section and the brief a Skills line", () => {
+    expect(read("docs/process/templates/design.md")).toContain("\n## Direction\n");
+    expect(read("docs/process/templates/task-brief.md")).toContain("**Skills:**");
+    const planner = read(".claude/agents/lead-planner.md");
+    expect(planner).toContain("**Skills:** unslop:unslop");
+    expect(planner).toContain("## egm review");
+  });
+
+  it("positive control: the checks fire on known-bad text", () => {
+    const oldSlotLine = `**UI design skill (${"slot"}: ${OLD_NAME}, not installed yet).** You and the developers must load it.`;
+    expect(skillLines(oldSlotLine)).toHaveLength(0);
+    expect(hasOldWording(oldSlotLine)).toBe(true);
+    expect(hasOldWording("**UI design skill: Unslop (`unslop:unslop`).** fine")).toBe(false);
+    expect(skillLines(`${SKILL_LINE} x\n${SKILL_LINE} y`)).toHaveLength(2);
+  });
+});
+
+describe("safety", () => {
+  it("protects the other live systems in the table, the paste-in block and the developers' prompt", () => {
+    const safety = read("docs/process/safety.md");
+    const table = safety.slice(0, safety.indexOf("## Block to paste into a brief"));
+    const block = safety.slice(safety.indexOf("## Block to paste into a brief"));
+    const prompts = read(".claude/skills/build/prompts.md");
+    const docker = prompts.slice(prompts.indexOf("DOCKER:"), prompts.indexOf("## Product manager"));
+    expect(table).toMatch(/\n\| Other live systems \|/);
+    for (const [where, text] of Object.entries({ block, docker })) {
+      expect(text, where).toMatch(/other live systems/i);
+    }
+    // The shared test database has one name, in the script and in both places that protect it.
+    const name = read("scripts/team/testpg.sh").match(/TEAM_TESTPG_NAME:-([a-z-]+)\}/)?.[1];
+    expect(name).toBeDefined();
+    for (const [where, text] of Object.entries({ table, block })) {
+      expect(text, where).toContain(name as string);
+    }
+  });
+
+  it("has the paste-in safety block, and the task brief asks for it", () => {
+    const safety = read("docs/process/safety.md");
+    expect(safety).toContain("## Block to paste into a brief");
+    expect(safety).toContain("TEST_DATABASE_URL");
+    expect(read("docs/process/templates/task-brief.md")).toContain("docs/process/safety.md");
+  });
+
+  it("denies the destructive commands in the shared Claude settings", () => {
+    const deny = (JSON.parse(read(".claude/settings.json")) as { permissions: { deny: string[] } })
+      .permissions.deny;
+    for (const rule of [
+      "Bash(docker compose down -v*)",
+      "Bash(git push origin main*)",
+      "Bash(git push --force*)",
+      "Bash(terraform apply*)",
+      "Bash(git push*--no-verify*)",
+      "Bash(git push*:main*)",
+      "Bash(git push*refs/heads/main*)",
+      "Bash(git -c core.hooksPath*)",
+      "Read(./.env)",
+      "Read(./.env.local)",
+      "Read(./.env.development)",
+      "Read(./.env.production)",
+      "Read(./.env.test)",
+    ]) {
+      expect(deny).toContain(rule);
+    }
+    // A deny rule cannot be excepted, and .env.example must stay readable: no wildcard on .env.
+    expect(deny.filter((r) => r.startsWith("Read(./.env") && r.includes("*"))).toEqual([]);
+  });
+});
+
+describe("the kit and its scripts agree", () => {
+  const script = read("scripts/team/request.sh");
+  const usage = script.slice(script.indexOf("usage() {"), script.indexOf("USAGE\n}"));
+  const commands = [...usage.matchAll(/^ {2}([a-z-]+) /gm)].map((m) => m[1] as string);
+
+  it("names only request.sh commands that exist", () => {
+    expect(commands).toContain("sync");
+    const unknown: string[] = [];
+    for (const doc of KIT_DOCS) {
+      for (const m of read(doc).matchAll(/request\.sh ([a-z][a-z-]+)/g)) {
+        const word = m[1] as string;
+        // Prose such as "request.sh pushes" or "request.sh does": only flag words used as commands.
+        if (commands.includes(word)) continue;
+        if (
+          /^(does|pushes|writes|starts|refuses|has|is|and|or|at|itself|only|script|commands?)$/.test(
+            word,
+          )
+        )
+          continue;
+        unknown.push(`${doc}: request.sh ${word}`);
+      }
+    }
+    expect(unknown).toEqual([]);
+  });
+
+  it("documents every status the loop can be left in, and the loop knows each of them", () => {
+    const statuses = (script.match(/STATUS_RE='\^\(([a-z_|]+)\)\$'/) as RegExpMatchArray)[1]?.split(
+      "|",
+    ) as string[];
+    expect(statuses).toContain("handed_over");
+    const protocol = read("docs/process/protocol.md");
+    const loop = read("scripts/build-loop.sh");
+    for (const status of statuses) expect(protocol, status).toContain(`\`${status}\``);
+    for (const status of [
+      "done",
+      "cancelled",
+      "handed_over",
+      "pr_open",
+      "waiting_go",
+      "needs_user",
+    ]) {
+      expect(loop, status).toMatch(new RegExp(`\\n\\s+${status}\\)`));
+    }
+  });
+
+  it("writes only request-folder files that the protocol's layout lists", () => {
+    const protocol = read("docs/process/protocol.md");
+    const layout = protocol.slice(
+      protocol.indexOf(".build/requests/<id>/\n"),
+      protocol.indexOf("- **Why the detail is local.**"),
+    );
+    // One spelling for every placeholder: <n>, <k+1>, WP-<w> and T1 all become "*"; a work package's
+    // task (WP-*-T*) is named like any task.
+    const norm = (text: string) =>
+      text
+        .replace(/<[^>\n]*>/g, "*")
+        .replace(/WP-(?:[*Ww]|[0-9]{3})/g, "WP-*")
+        .replace(/WP-\*-T/g, "T")
+        .replace(/T\d+/g, "T*");
+    const listed = new Set<string>();
+    for (const m of norm(layout).matchAll(/^ {2}(?:# )?([A-Za-z][^\s#]*)/gm)) {
+      const name = m[1] as string;
+      listed.add(name);
+      if (name.includes("/")) listed.add(`${name.split("/")[0]}/`);
+    }
+    expect(listed.has("verify-WP-*.md")).toBe(true);
+    expect(listed.has("reviews/T*-r*.md")).toBe(true);
+    const missing: string[] = [];
+    for (const doc of [
+      ".claude/skills/build/prompts.md",
+      ".claude/skills/build/sizes.md",
+      "ORCHESTRATE.md",
+    ]) {
+      const text = norm(read(doc)).replace(/\*\/\.build\/requests\/\*/g, "REQ_DIR");
+      for (const m of text.matchAll(
+        /(?:REQ_DIR|\.build\/requests\/\*)\/([A-Za-z][A-Za-z0-9*._/-]*)/g,
+      )) {
+        const name = (m[1] as string).replace(/[.,;:]+$/, "");
+        if (!listed.has(name)) missing.push(`${doc}: ${name}`);
+      }
+    }
+    expect(missing).toEqual([]);
+    // Positive control: a file nobody lists is caught.
+    expect(listed.has("state.json")).toBe(false);
+  });
+});

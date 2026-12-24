@@ -1,0 +1,1262 @@
+import { spawn, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+// Each test shells out to git and bash dozens of times. Tests run concurrently, each in its own sandbox (a bare
+// origin plus clones), so they need async processes and a generous timeout on a busy machine.
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 60_000 });
+
+const script = join(import.meta.dirname, "..", "..", "scripts", "team", "request.sh");
+const TODAY = "20260105";
+const ID = `${TODAY}-demo`;
+const BR = `build/${ID}`;
+const PR_URL = "https://github.com/example/market/pull/7";
+
+interface Ran {
+  code: number | null;
+  out: string;
+  err: string;
+}
+
+function exec(cmd: string, args: string[], cwd: string, env: Record<string, string>): Promise<Ran> {
+  return new Promise((resolve) => {
+    const p = spawn(cmd, args, { cwd, env });
+    let out = "";
+    let err = "";
+    p.stdout.on("data", (d) => {
+      out += d;
+    });
+    p.stderr.on("data", (d) => {
+      err += d;
+    });
+    p.on("error", (e) => resolve({ code: -1, out, err: `${err}${e}` }));
+    p.on("close", (code) => resolve({ code, out, err }));
+  });
+}
+
+function write(cwd: string, files: Record<string, string>) {
+  for (const [f, content] of Object.entries(files)) {
+    mkdirSync(join(cwd, f, ".."), { recursive: true });
+    writeFileSync(join(cwd, f), content);
+  }
+}
+
+const view = (state: string, headRefOid = "") => JSON.stringify({ state, url: PR_URL, headRefOid });
+
+let root = "";
+let worlds = 0;
+beforeAll(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), "team-request-test-")));
+});
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+/** A sandbox: a bare origin, the builder's clone `repo` on main, a stub gh and a stub code graph. */
+async function world() {
+  worlds += 1;
+  const tmp = join(root, `w${worlds}`);
+  const repo = join(tmp, "repo");
+  const origin = join(tmp, "origin.git");
+  const stubBin = join(tmp, "bin");
+  const cgLog = join(tmp, "cg.log");
+  const ghLog = join(tmp, "gh.log");
+  let counter = 0;
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(stubBin);
+  writeFileSync(
+    join(stubBin, "cg-stub.sh"),
+    '#!/usr/bin/env bash\necho "$*" >> "$STUB_CG_LOG"\nif [ "$1" = "calls-since" ]; then echo 7; fi\nexit 0\n',
+  );
+  chmodSync(join(stubBin, "cg-stub.sh"), 0o755);
+  // A stub gh, first on PATH: the real one is never reached. STUB_GH_VIEW is what `pr view` prints (unset: no pull
+  // request); STUB_GH_FAIL=1 fails every call, as an offline or signed-out gh does.
+  writeFileSync(
+    join(stubBin, "gh"),
+    [
+      "#!/usr/bin/env bash",
+      'echo "$*" >> "$STUB_GH_LOG"',
+      'if [ "$STUB_GH_FAIL" = 1 ]; then echo "gh: cannot connect" >&2; exit 1; fi',
+      'case "$1 $2" in',
+      '  "pr view") if [ -n "$STUB_GH_VIEW" ]; then echo "$STUB_GH_VIEW"; else echo "no pull requests found" >&2; exit 1; fi ;;',
+      `  "pr create") echo "${PR_URL}" ;;`,
+      "esac",
+      "exit 0",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(join(stubBin, "gh"), 0o755);
+
+  const env = (): Record<string, string> => ({
+    PATH: `${stubBin}:${process.env.PATH ?? ""}`,
+    HOME: tmp,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+    TEAM_TODAY: TODAY,
+    TEAM_CHECK_CMD: "true",
+    TEAM_LOADAVG: "0.1 0.1",
+    TEAM_POLL_SEC: "1",
+    TEAM_CODEGRAPH: join(stubBin, "cg-stub.sh"),
+    STUB_CG_LOG: cgLog,
+    STUB_GH_LOG: ghLog,
+  });
+  const git = async (cwd: string, ...args: string[]) => {
+    const r = await exec("git", args, cwd, env());
+    if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.err}`);
+    return r.out.trim();
+  };
+  /** git that may fail: stdout, or "" when git exits non-zero. */
+  const gitMaybe = async (cwd: string, ...args: string[]) => {
+    const r = await exec("git", args, cwd, env());
+    return r.code === 0 ? r.out.trim() : "";
+  };
+  const req = (args: string[], cwd = repo, more: Record<string, string> = {}) =>
+    exec("bash", [script, ...args], cwd, { ...env(), ...more });
+  const head = (cwd = repo) => git(cwd, "rev-parse", "HEAD");
+  const commit = async (cwd: string, files: Record<string, string>, msg = "feat: change") => {
+    write(cwd, files);
+    await git(cwd, "add", "-A");
+    await git(cwd, "commit", "-q", "-m", msg);
+    return head(cwd);
+  };
+  /** A second clone of origin (the other builder, or a scratch clone). */
+  const clone = async (name: string, ...extra: string[]) => {
+    const d = join(tmp, name);
+    await git(tmp, "clone", "-q", ...extra, origin, d);
+    return d;
+  };
+
+  await git(tmp, "init", "-q", "--bare", "-b", "main", origin);
+  await git(repo, "init", "-q", "-b", "main");
+  write(repo, { ".gitignore": ".build/\n", "README.md": "hello\n" });
+  await git(repo, "add", "-A");
+  await git(repo, "commit", "-q", "-m", "chore: first");
+  await git(repo, "remote", "add", "origin", origin);
+  await git(repo, "push", "-q", "-u", "origin", "main");
+
+  return {
+    tmp,
+    repo,
+    origin,
+    cgLog,
+    env,
+    git,
+    gitMaybe,
+    req,
+    head,
+    commit,
+    clone,
+    branchNow: (cwd = repo) => git(cwd, "rev-parse", "--abbrev-ref", "HEAD"),
+    upstream: (cwd = repo) => gitMaybe(cwd, "rev-parse", "--abbrev-ref", `${BR}@{u}`),
+    isAncestor: async (a: string, b: string, cwd = repo) =>
+      (await exec("git", ["merge-base", "--is-ancestor", a, b], cwd, env())).code === 0,
+    /** The sha of origin's refs/heads/<branch>, or "" when origin has no such branch. */
+    remoteSha: (branch: string) =>
+      gitMaybe(origin, "rev-parse", "-q", "--verify", `refs/heads/${branch}`),
+    meta: (id = ID, cwd = repo) =>
+      readFileSync(join(cwd, ".build", "requests", id, "meta"), "utf8"),
+    lastPush: (id = ID, cwd = repo) =>
+      readFileSync(join(cwd, ".build", "requests", id, "last-push"), "utf8").trim(),
+    ghCalls: () => (existsSync(ghLog) ? readFileSync(ghLog, "utf8") : ""),
+    /** Someone merges to main on GitHub: a fresh clone commits `files` on main and pushes it. */
+    pushMain: async (files: Record<string, string>) => {
+      counter += 1;
+      const c = await clone(`main-${counter}`);
+      const sha = await commit(c, files, `feat: on main ${counter}`);
+      await git(c, "push", "-q", "origin", "main");
+      return sha;
+    },
+    /** A task branch in its own worktree of the repo, one commit that writes `file`. Returns the worktree. */
+    taskBranch: async (name: string, file: string, content = "x\n") => {
+      const wt = join(tmp, `wt-${name}`);
+      await git(repo, "worktree", "add", "-q", "-b", name, wt, BR);
+      await commit(wt, { [file]: content }, `feat: ${name}`);
+      return wt;
+    },
+    /** The other builder: a second clone that pushes a build/* branch changing `files`. */
+    otherPushes: async (branch: string, files: string[]) => {
+      const other = await clone(`other-${branch.replace(/\//g, "-")}`);
+      await git(other, "switch", "-q", "-c", branch);
+      await commit(other, Object.fromEntries(files.map((f) => [f, "theirs\n"])), "feat: theirs");
+      await git(other, "push", "-q", "origin", branch);
+      return other;
+    },
+  };
+}
+type World = Awaited<ReturnType<typeof world>>;
+
+/** A world with the request started (and pushed). */
+async function started(): Promise<World> {
+  const w = await world();
+  expect((await w.req(["new", "demo"])).code).toBe(0);
+  return w;
+}
+
+/** A world with the request started and task T1 (a.txt) merged and pushed. */
+async function withTask(): Promise<World> {
+  const w = await started();
+  await w.taskBranch("task-a", "a.txt");
+  expect((await w.req(["integrate", ID, "T1", "task-a", "feat(web): add a"])).code).toBe(0);
+  return w;
+}
+
+describe.concurrent("request.sh new", () => {
+  it("makes build/<yyyymmdd>-<slug> from origin/main, a local meta, and pushes the branch at once", async () => {
+    const w = await world();
+    const r = await w.req(["new", "demo", "--kind", "bug-fix", "--size", "medium"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`ID=${ID}`);
+    expect(r.out).toContain(`BRANCH=${BR}`);
+    expect(await w.branchNow()).toBe(BR);
+    for (const d of ["tasks", "reports", "reviews", "handoffs", "logs"]) {
+      expect(existsSync(join(w.repo, ".build", "requests", ID, d)), d).toBe(true);
+    }
+    const m = w.meta();
+    expect(m).toContain(`id=${ID}\n`);
+    expect(m).not.toContain("issue=");
+    expect(m).toContain("kind=bug-fix\n");
+    expect(m).toContain("size=medium\n");
+    expect(readFileSync(w.cgLog, "utf8")).toContain("ensure origin/main");
+    // The other builder sees the claim on origin straight away.
+    expect(await w.remoteSha(BR)).toBe(await w.head());
+    expect(w.lastPush()).toBe(await w.head());
+    expect(await w.upstream()).not.toBe("origin/main");
+  });
+
+  it("defaults to kind feat and size small, and refuses any other kind or size", async () => {
+    const w = await world();
+    expect((await w.req(["new", "demo", "--kind", "bug"])).code).toBe(2);
+    expect((await w.req(["new", "demo", "--size", "huge"])).code).toBe(2);
+    expect(await w.branchNow()).toBe("main");
+    expect((await w.req(["new", "demo"])).code).toBe(0);
+    expect(w.meta()).toContain("kind=feat\n");
+    expect(w.meta()).toContain("size=small\n");
+  });
+
+  it("refuses a bad slug, and a TEAM_TODAY that is not a date", async () => {
+    const w = await world();
+    const bad = await w.req(["new", "Bad_Slug"]);
+    expect(bad.code).toBe(2);
+    expect(bad.out).toContain("REFUSED bad_slug");
+    expect((await w.req(["new", "demo"], w.repo, { TEAM_TODAY: "2026-01-05" })).code).toBe(2);
+    expect(await w.branchNow()).toBe("main");
+  });
+
+  it("takes the date for the id from today when TEAM_TODAY is not set", async () => {
+    const w = await world();
+    const day = () => {
+      const d = new Date();
+      const two = (n: number) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}`;
+    };
+    const before = day();
+    const r = await w.req(["new", "demo"], w.repo, { TEAM_TODAY: "" });
+    expect(r.code).toBe(0);
+    expect([`ID=${before}-demo`, `ID=${day()}-demo`]).toContain(r.out.match(/^ID=.*$/m)?.[0]);
+  });
+
+  it("refuses a dirty checkout and an id whose branch exists", async () => {
+    const w = await world();
+    writeFileSync(join(w.repo, "stray.txt"), "x\n");
+    expect((await w.req(["new", "demo"])).out).toContain("REFUSED dirty");
+    rmSync(join(w.repo, "stray.txt"));
+    expect((await w.req(["new", "demo"])).code).toBe(0);
+    await w.git(w.repo, "switch", "-q", "main");
+    expect((await w.req(["new", "demo"])).out).toContain("REFUSED branch_exists");
+  });
+
+  it("refuses an id whose branch is already on origin, and allows the slug on another day", async () => {
+    const w = await world();
+    const other = await w.clone("other");
+    expect((await w.req(["new", "demo"], other)).code).toBe(0);
+    const r = await w.req(["new", "demo"]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`RESULT ${ID} REFUSED branch_exists_on_origin`);
+    expect(await w.branchNow()).toBe("main");
+    expect((await w.req(["new", "demo"], w.repo, { TEAM_TODAY: "20260106" })).code).toBe(0);
+  });
+
+  it("still starts the request when the first push fails, says so, and never tracks origin/main", async () => {
+    const w = await world();
+    writeFileSync(join(w.origin, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(w.origin, "hooks", "pre-receive"), 0o755);
+    const r = await w.req(["new", "demo"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`ID=${ID}`);
+    expect(r.err).toContain(`build/${ID} was not pushed`);
+    expect(await w.remoteSha(BR)).toBe("");
+    expect(await w.upstream()).toBe("");
+  });
+});
+
+describe.concurrent("request.sh integrate", () => {
+  it("squash-merges a task branch, ends the commit title with the task id, removes the worktree and pushes", async () => {
+    const w = await started();
+    const wt = await w.taskBranch("task-a", "a.txt");
+    const r = await w.req(["integrate", ID, "T1", "task-a", "feat(web): add a"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(new RegExp(`RESULT ${ID}/T1 MERGED [0-9a-f]{7,}`));
+    expect(await w.git(w.repo, "log", "-1", "--format=%s")).toBe("feat(web): add a [T1]");
+    expect(existsSync(join(w.repo, "a.txt"))).toBe(true);
+    expect(existsSync(wt)).toBe(false);
+    expect(await w.git(w.repo, "branch", "--list", "task-a")).toBe("");
+    expect(r.out).toContain(`pushed ${BR}`);
+    expect(await w.remoteSha(BR)).toBe(await w.head());
+  });
+
+  it("does not stack a second tag when the title already ends with one", async () => {
+    const w = await started();
+    await w.taskBranch("task-a", "a.txt");
+    await w.req(["integrate", ID, "T1", "task-a", "feat(web): add a [old/T1]"]);
+    expect(await w.git(w.repo, "log", "-1", "--format=%s")).toBe("feat(web): add a [T1]");
+  });
+
+  it("resets the merge when the check fails, records the sha, and then refuses branches that contain it", async () => {
+    const w = await started();
+    await w.taskBranch("task-a", "a.txt");
+    const before = await w.head();
+    const failed = await w.req(
+      ["integrate", ID, "T1", "task-a", "feat(web): add a", "--keep"],
+      w.repo,
+      {
+        TEAM_CHECK_CMD: "false",
+        TEAM_CHECK_ATTEMPTS: "1",
+      },
+    );
+    expect(failed.code).toBe(1);
+    expect(failed.out).toContain("CHECK_FAILED");
+    expect(await w.head()).toBe(before);
+    const resetSha = readFileSync(join(w.repo, ".build", "requests", ID, "resets"), "utf8").trim();
+    expect(resetSha).toMatch(/^[0-9a-f]{40}$/);
+
+    // A branch that grew from the doomed commit carries another task's squash: the reset trap.
+    const wt = join(w.tmp, "wt-trapped");
+    await w.git(w.repo, "worktree", "add", "-q", "-b", "trapped", wt, resetSha);
+    await w.commit(wt, { "b.txt": "b\n" }, "feat: b");
+    const trapped = await w.req(["integrate", ID, "T2", "trapped", "feat(web): add b"]);
+    expect(trapped.code).toBe(1);
+    expect(trapped.out).toContain(`REFUSED reset_trap ${resetSha}`);
+    expect(trapped.out).toContain("rebase --onto");
+
+    // Positive control: the same clean task branch still merges once the check passes.
+    expect((await w.req(["integrate", ID, "T1", "task-a", "feat(web): add a"])).out).toContain(
+      "MERGED",
+    );
+  });
+
+  it("tries the check again before it gives up (two attempts by default)", async () => {
+    const w = await started();
+    await w.taskBranch("task-a", "a.txt");
+    const flag = join(w.tmp, "first-attempt-done");
+    const r = await w.req(["integrate", ID, "T1", "task-a", "feat(web): add a"], w.repo, {
+      TEAM_CHECK_CMD: `test -f '${flag}' || { touch '${flag}'; false; }`,
+    });
+    expect(r.out).toContain("MERGED");
+    const log = readFileSync(
+      join(w.repo, ".build", "requests", ID, "logs", "integrate-T1.log"),
+      "utf8",
+    );
+    expect(log).toContain("=== attempt 2");
+  });
+
+  it("refuses a branch whose diff carries .build files", async () => {
+    const w = await started();
+    const wt = join(w.tmp, "wt-leak");
+    await w.git(w.repo, "worktree", "add", "-q", "-b", "leak", wt, BR);
+    write(wt, { ".build/report.md": "r\n" });
+    await w.git(wt, "add", "-f", ".build/report.md");
+    await w.git(wt, "commit", "-q", "-m", "chore: leak");
+    const r = await w.req(["integrate", ID, "T1", "leak", "feat(web): leak"]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("REFUSED build_files");
+  });
+
+  it("skips the check on a tree the reviewer recorded, and runs it otherwise", async () => {
+    const w = await started();
+    const wt = await w.taskBranch("task-a", "a.txt");
+    // The reviewer records from a clean worktree whose tree equals the squash result.
+    expect((await w.req(["record-pass", ID, "T1"], wt)).out).toContain("RECORDED");
+    const failing = { TEAM_CHECK_CMD: "false", TEAM_CHECK_ATTEMPTS: "1" };
+    const skipped = await w.req(
+      ["integrate", ID, "T1", "task-a", "feat(web): add a"],
+      w.repo,
+      failing,
+    );
+    expect(skipped.out).toContain("MERGED");
+    expect(skipped.out).toContain("check skipped");
+
+    // Control: with TEAM_ALWAYS_CHECK=1 the same recorded tree is checked, so a failing check stops it.
+    const wt2 = await w.taskBranch("task-b", "b.txt");
+    await w.req(["record-pass", ID, "T2"], wt2);
+    const forced = await w.req(["integrate", ID, "T2", "task-b", "feat(web): add b"], w.repo, {
+      ...failing,
+      TEAM_ALWAYS_CHECK: "1",
+    });
+    expect(forced.out).toContain("CHECK_FAILED");
+  });
+
+  it("copies the developer's report out of the task worktree before removing it", async () => {
+    const w = await started();
+    const wt = await w.taskBranch("task-a", "a.txt");
+    write(wt, { [`.build/requests/${ID}/reports/T1.md`]: "## Summary\nall done\n" });
+    const r = await w.req(["integrate", ID, "T1", "task-a", "feat(web): add a"]);
+    expect(r.out).toContain("MERGED");
+    expect(
+      readFileSync(join(w.repo, ".build", "requests", ID, "reports", "T1.md"), "utf8"),
+    ).toContain("all done");
+  });
+
+  it("copies the report on a merge with --keep too, and keeps the worktree", async () => {
+    const w = await started();
+    const wt = await w.taskBranch("task-a", "a.txt");
+    write(wt, { [`.build/requests/${ID}/reports/T1.md`]: "## Summary\nkept\n" });
+    const r = await w.req(["integrate", ID, "T1", "task-a", "feat(web): add a", "--keep"]);
+    expect(r.out).toContain("MERGED");
+    expect(r.out).toContain("copied report T1.md");
+    expect(
+      readFileSync(join(w.repo, ".build", "requests", ID, "reports", "T1.md"), "utf8"),
+    ).toContain("kept");
+    expect(existsSync(wt)).toBe(true);
+  });
+
+  it("takes a work package's task id, and refuses an id that is not a task", async () => {
+    const w = await started();
+    await w.taskBranch("task-a", "a.txt");
+    for (const bad of ["WP-101", "task-1", "T1x", "wp-101-T1", "WP-1-T1"]) {
+      expect((await w.req(["integrate", ID, bad, "task-a", "feat(web): add a"])).code, bad).toBe(2);
+    }
+    const r = await w.req(["integrate", ID, "WP-101-T3", "task-a", "feat(web): add a"]);
+    expect(r.out).toContain(`RESULT ${ID}/WP-101-T3 MERGED`);
+    expect(await w.git(w.repo, "log", "-1", "--format=%s")).toBe("feat(web): add a [WP-101-T3]");
+  });
+
+  it("checks every task id before merging anything", async () => {
+    const w = await started();
+    await w.taskBranch("task-a", "a.txt");
+    await w.taskBranch("task-b", "b.txt");
+    const before = await w.head();
+    const r = await w.req(["integrate", ID, "T1", "task-a", "feat: a", "task-b", "T2", "feat: b"]);
+    expect(r.code).toBe(2);
+    expect(r.out).not.toContain("MERGED");
+    expect(await w.head()).toBe(before);
+    expect(await w.git(w.repo, "branch", "--list", "task-a")).toContain("task-a");
+  });
+
+  it("refuses main, a request branch, and a name git would read as an option as task branches", async () => {
+    const w = await started();
+    await w.git(w.repo, "branch", "build/20260102-other", "main");
+    await w.git(w.repo, "update-ref", "refs/heads/-x", "HEAD");
+    const before = await w.head();
+    for (const br of ["main", "build/20260102-other", "-x"]) {
+      const r = await w.req(["integrate", ID, "T1", br, "feat: nope"]);
+      expect(r.code, br).toBe(1);
+      expect(r.out, br).toContain(`RESULT ${ID}/T1 REFUSED not_a_task_branch`);
+    }
+    expect(await w.head()).toBe(before);
+    expect(await w.gitMaybe(w.repo, "rev-parse", "-q", "--verify", "refs/heads/main")).not.toBe("");
+    expect(
+      await w.gitMaybe(w.repo, "rev-parse", "-q", "--verify", "refs/heads/build/20260102-other"),
+    ).not.toBe("");
+  });
+
+  it("refuses a dirty checkout and another branch than build/<id>", async () => {
+    const w = await started();
+    await w.taskBranch("task-a", "a.txt");
+    const before = await w.head();
+    writeFileSync(join(w.repo, "stray.txt"), "x\n");
+    const dirty = await w.req(["integrate", ID, "T1", "task-a", "feat: a"]);
+    expect(dirty.code).toBe(1);
+    expect(dirty.out).toContain("REFUSED dirty");
+    expect(await w.head()).toBe(before);
+    rmSync(join(w.repo, "stray.txt"));
+    await w.git(w.repo, "switch", "-q", "main");
+    const wrong = await w.req(["integrate", ID, "T1", "task-a", "feat: a"]);
+    expect(wrong.out).toContain("REFUSED not_on_request_branch");
+    expect(await w.git(w.repo, "rev-parse", BR)).toBe(before);
+  });
+
+  it("record-pass refuses a dirty worktree and an id that is not a task", async () => {
+    const w = await started();
+    const wt = await w.taskBranch("task-a", "a.txt");
+    expect((await w.req(["record-pass", ID, "task-1"], wt)).code).toBe(2);
+    expect(existsSync(join(w.repo, ".build", "requests", ID, "checked-trees"))).toBe(false);
+    writeFileSync(join(wt, "dirty.txt"), "x\n");
+    expect((await w.req(["record-pass", ID, "T1"], wt)).out).toContain("REFUSED dirty");
+  });
+});
+
+describe.concurrent("request.sh integrate lock", () => {
+  const lockDir = (w: World) => join(w.repo, ".git", "team-integrate.lock");
+  const age = (path: string, minutes: number) => {
+    const t = Date.now() / 1000 - minutes * 60;
+    utimesSync(path, t, t);
+  };
+  function plantLock(w: World, pidText: string) {
+    mkdirSync(lockDir(w));
+    writeFileSync(join(lockDir(w), "pid"), pidText);
+  }
+
+  it("takes over a lock whose process is gone, and removes the lock when done", async () => {
+    const w = await started();
+    await w.taskBranch("task-a", "a.txt");
+    const dead = spawnSync("true").pid as number;
+    plantLock(w, `${dead}\n`);
+    const r = await w.req(["integrate", ID, "T1", "task-a", "feat: a"]);
+    expect(r.err).toContain(`Taking over a stale lock from process ${dead}`);
+    expect(r.out).toContain("MERGED");
+    expect(existsSync(lockDir(w))).toBe(false);
+  });
+
+  it("waits for a live holder and gives up with LOCK_TIMEOUT, leaving its lock alone", async () => {
+    const w = await started();
+    await w.taskBranch("task-a", "a.txt");
+    plantLock(w, `${process.pid}\n`);
+    const r = await w.req(["integrate", ID, "T1", "task-a", "feat: a"], w.repo, {
+      TEAM_LOCK_TIMEOUT_SEC: "1",
+    });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`RESULT ${ID}/T1 LOCK_TIMEOUT`);
+    expect(readFileSync(join(lockDir(w), "pid"), "utf8")).toBe(`${process.pid}\n`);
+  });
+
+  it("takes over when the pid now belongs to another process, or the pid file stayed empty", async () => {
+    const w = await started();
+    await w.taskBranch("task-a", "a.txt");
+    await w.taskBranch("task-b", "b.txt");
+    // A live pid whose start time differs from the one recorded: the number was reused after a reboot.
+    plantLock(w, `${process.pid}\nThu Jan  1 00:00:00 1970\n`);
+    expect((await w.req(["integrate", ID, "T1", "task-a", "feat: a"])).out).toContain("MERGED");
+    // A crash between making the lock and writing the pid, a while ago; plus a takeover mark left by a crash.
+    plantLock(w, "");
+    mkdirSync(`${lockDir(w)}.takeover`);
+    age(`${lockDir(w)}.takeover`, 5);
+    age(lockDir(w), 5);
+    expect((await w.req(["integrate", ID, "T2", "task-b", "feat: b"])).out).toContain("MERGED");
+  });
+
+  it("never removes a lock that another process took over meanwhile", async () => {
+    const w = await started();
+    await w.taskBranch("task-a", "a.txt");
+    // The check runs inside the lock; it plays another process that took the lock over.
+    const r = await w.req(["integrate", ID, "T1", "task-a", "feat: a"], w.repo, {
+      TEAM_CHECK_CMD: `printf '4242\\n' > '${join(lockDir(w), "pid")}'`,
+    });
+    expect(r.out).toContain("MERGED");
+    expect(readFileSync(join(lockDir(w), "pid"), "utf8")).toBe("4242\n");
+  });
+});
+
+describe.concurrent("request.sh cleanup", () => {
+  it("never touches main or a request branch", async () => {
+    const w = await started();
+    await w.git(w.repo, "branch", "build/20260102-other", "main");
+    const r = await w.req(["cleanup", ID, "main", "build/20260102-other"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("skipped main: not a task branch");
+    expect(r.out).toContain("skipped build/20260102-other: not a task branch");
+    expect(await w.git(w.repo, "branch", "--list", "build/20260102-other")).toContain(
+      "build/20260102-other",
+    );
+    expect(await w.git(w.repo, "branch", "--list", "main")).toContain("main");
+  });
+
+  it("copies the report but keeps a worktree with uncommitted work, unless --force", async () => {
+    const w = await started();
+    const wt = await w.taskBranch("task-a", "a.txt");
+    write(wt, { [`.build/requests/${ID}/reports/T1.md`]: "## Summary\nr\n", "wip.txt": "wip\n" });
+    const kept = await w.req(["cleanup", ID, "task-a"]);
+    expect(kept.out).toContain("copied report T1.md");
+    expect(kept.out).toContain("skipped task-a: its worktree has uncommitted work");
+    expect(existsSync(join(wt, "wip.txt"))).toBe(true);
+    expect(await w.git(w.repo, "branch", "--list", "task-a")).toContain("task-a");
+    expect(existsSync(join(w.repo, ".build", "requests", ID, "reports", "T1.md"))).toBe(true);
+
+    const forced = await w.req(["cleanup", ID, "task-a", "--force"]);
+    expect(forced.out).toContain(`removed worktree ${wt}`);
+    expect(existsSync(wt)).toBe(false);
+    expect(await w.git(w.repo, "branch", "--list", "task-a")).toBe("");
+  });
+
+  it("keeps a dirty worktree after integrate too, and skips the current checkout", async () => {
+    const w = await started();
+    const wt = await w.taskBranch("task-a", "a.txt");
+    writeFileSync(join(wt, "wip.txt"), "wip\n");
+    const r = await w.req(["integrate", ID, "T1", "task-a", "feat: a"]);
+    expect(r.out).toContain("MERGED");
+    expect(r.out).toContain("skipped task-a: its worktree has uncommitted work");
+    expect(existsSync(join(wt, "wip.txt"))).toBe(true);
+
+    await w.git(w.repo, "switch", "-q", "-c", "task-here");
+    const here = await w.req(["cleanup", ID, "task-here"]);
+    expect(here.out).toContain("skipped task-here: it is the current checkout");
+    expect(await w.branchNow()).toBe("task-here");
+  });
+});
+
+describe.concurrent("request.sh pr", () => {
+  async function prWorld() {
+    const w = await withTask();
+    const body = join(w.tmp, "pr.md");
+    writeFileSync(body, "## Summary\nbody\n");
+    const pr = (more: Record<string, string> = {}) =>
+      w.req(["pr", ID, "--title", "feat(web): add a", "--body-file", body], w.repo, more);
+    return { w, body, pr };
+  }
+
+  it("pushes only build/<id> and never main (dry run shows the commands)", async () => {
+    const { w, pr } = await prWorld();
+    await w.taskBranch("task-b", "b.txt");
+    // Merged but not pushed (dry run), so the dry-run pr has something to push.
+    const merged = await w.req(["integrate", ID, "T2", "task-b", "feat: b"], w.repo, {
+      TEAM_DRY_RUN: "1",
+    });
+    expect(merged.out).toContain("MERGED");
+    const r = await pr({ TEAM_DRY_RUN: "1" });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(
+      `DRY-RUN git push -u origin refs/heads/build/${ID}:refs/heads/build/${ID}`,
+    );
+    expect(r.out).not.toContain("refs/heads/main");
+    expect(r.out).toContain("DRY_RUN");
+    expect(w.ghCalls()).toBe("");
+  });
+
+  it("refuses a bad title and a dirty checkout, and reports NO_REMOTE without an origin", async () => {
+    const { w, body, pr } = await prWorld();
+    expect((await w.req(["pr", ID, "--title", "add a", "--body-file", body])).code).toBe(2);
+    writeFileSync(join(w.repo, "stray.txt"), "x\n");
+    expect((await pr()).out).toContain(`RESULT ${ID} REFUSED dirty`);
+    rmSync(join(w.repo, "stray.txt"));
+    await w.git(w.repo, "remote", "remove", "origin");
+    const r = await pr();
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("NO_REMOTE");
+  });
+
+  it("merges a moved origin/main (no rebase, no force push), pushes and opens the PR, then updates it", async () => {
+    const { w, pr } = await prWorld();
+    const mainSha = await w.pushMain({ "m.txt": "main\n" });
+    const before = await w.head();
+    const r = await pr();
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`RESULT ${ID} PR_OPEN ${PR_URL}`);
+    expect(await w.isAncestor(mainSha, "HEAD")).toBe(true);
+    expect(await w.isAncestor(before, "HEAD")).toBe(true);
+    expect(r.err).not.toContain("forced update");
+    expect(await w.remoteSha(BR)).toBe(await w.head());
+    expect(w.meta()).toContain("status=pr_open\n");
+    expect(w.ghCalls()).toContain(`pr create --base main --head ${BR}`);
+
+    const again = await pr({ STUB_GH_VIEW: view("OPEN") });
+    expect(again.out).toContain(`RESULT ${ID} PR_OPEN ${PR_URL}`);
+    expect(w.ghCalls()).toContain(`pr edit ${BR}`);
+  });
+
+  it("stops at a conflict with main: CONFLICT_FILE lines, no merge in progress, HEAD unchanged", async () => {
+    const { w, pr } = await prWorld();
+    await w.pushMain({ "a.txt": "main's\n" });
+    const before = await w.head();
+    const r = await pr();
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("CONFLICT_FILE a.txt");
+    expect(r.out).toContain(`RESULT ${ID} CONFLICT`);
+    expect(await w.head()).toBe(before);
+    expect(existsSync(join(w.repo, ".git", "MERGE_HEAD"))).toBe(false);
+    expect(await w.git(w.repo, "status", "--porcelain")).toBe("");
+    expect(w.ghCalls()).toBe("");
+  });
+
+  it("resets its merge when the check fails", async () => {
+    const { w, pr } = await prWorld();
+    await w.pushMain({ "m.txt": "main\n" });
+    const before = await w.head();
+    const r = await pr({ TEAM_CHECK_CMD: "false", TEAM_CHECK_ATTEMPTS: "1" });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(
+      `RESULT ${ID} CHECK_FAILED ${join(w.repo, ".build", "requests", ID, "logs", "pr.log")}`,
+    );
+    expect(await w.head()).toBe(before);
+  });
+
+  it("says REMOTE_DIVERGED before the check when origin has someone else's commit, and never overwrites it", async () => {
+    const { w, pr } = await prWorld();
+    const other = await w.clone("other");
+    await w.git(other, "switch", "-q", BR);
+    const theirs = await w.commit(other, { "theirs.txt": "t\n" }, "feat: theirs");
+    await w.git(other, "push", "-q", "origin", BR);
+    // Our next merge cannot be pushed over theirs: integrate says so and still merges.
+    await w.taskBranch("task-b", "b.txt");
+    const merged = await w.req(["integrate", ID, "T2", "task-b", "feat: b"]);
+    expect(merged.out).toContain("MERGED");
+    expect(merged.err).toContain(`${BR} was not pushed`);
+    expect(await w.remoteSha(BR)).toBe(theirs);
+
+    const marker = join(w.tmp, "check-ran");
+    // Always check: integrate recorded this tree, which would skip the check anyway.
+    const r = await pr({ TEAM_CHECK_CMD: `touch '${marker}'`, TEAM_ALWAYS_CHECK: "1" });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`RESULT ${ID} REMOTE_DIVERGED`);
+    expect(existsSync(marker)).toBe(false);
+    expect((await w.req(["push", ID])).out).toContain(`RESULT ${ID} REMOTE_DIVERGED`);
+    expect(await w.remoteSha(BR)).toBe(theirs);
+  });
+});
+
+describe.concurrent("request.sh sync and push", () => {
+  it("says up_to_date when main has not moved, and refuses a dirty checkout or another branch", async () => {
+    const w = await withTask();
+    const before = await w.head();
+    const r = await w.req(["sync", ID]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`RESULT ${ID} SYNCED up_to_date`);
+    expect(await w.head()).toBe(before);
+    writeFileSync(join(w.repo, "stray.txt"), "x\n");
+    expect((await w.req(["sync", ID])).out).toContain(`RESULT ${ID} REFUSED dirty`);
+    rmSync(join(w.repo, "stray.txt"));
+    await w.git(w.repo, "switch", "-q", "main");
+    expect((await w.req(["sync", ID])).out).toContain(`RESULT ${ID} REFUSED not_on_request_branch`);
+  });
+
+  it("merges origin/main, checks, records the tree, refreshes the code graph and pushes", async () => {
+    const w = await withTask();
+    const mainSha = await w.pushMain({ "m.txt": "main\n" });
+    const before = await w.head();
+    const marker = join(w.tmp, "check-ran");
+    rmSync(w.cgLog);
+    const r = await w.req(["sync", ID], w.repo, { TEAM_CHECK_CMD: `touch '${marker}'` });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(
+      `RESULT ${ID} SYNCED ${await w.git(w.repo, "rev-parse", "--short", "HEAD")}`,
+    );
+    expect(await w.isAncestor(before, "HEAD")).toBe(true);
+    expect(await w.git(w.repo, "rev-parse", "HEAD^2")).toBe(mainSha);
+    expect(existsSync(marker)).toBe(true);
+    const tree = await w.git(w.repo, "rev-parse", "HEAD^{tree}");
+    expect(readFileSync(join(w.repo, ".build", "requests", ID, "checked-trees"), "utf8")).toContain(
+      `${tree} sync`,
+    );
+    expect(readFileSync(w.cgLog, "utf8")).toBe("ensure origin/main\n");
+    expect(await w.remoteSha(BR)).toBe(await w.head());
+    expect(r.err).not.toContain("forced update");
+  });
+
+  it("lists every conflicted file and leaves the tree as it was", async () => {
+    const w = await withTask();
+    await w.taskBranch("task-b", "b.txt");
+    expect((await w.req(["integrate", ID, "T2", "task-b", "feat: b"])).out).toContain("MERGED");
+    await w.pushMain({ "a.txt": "main a\n", "b.txt": "main b\n", "m.txt": "fine\n" });
+    const before = await w.head();
+    const r = await w.req(["sync", ID]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("CONFLICT_FILE a.txt\nCONFLICT_FILE b.txt\n");
+    expect(r.out).not.toContain("CONFLICT_FILE m.txt");
+    expect(r.out).toContain(`RESULT ${ID} CONFLICT`);
+    expect(await w.head()).toBe(before);
+    expect(existsSync(join(w.repo, ".git", "MERGE_HEAD"))).toBe(false);
+    expect(await w.git(w.repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("solves a conflict on pnpm-lock.yaml alone by taking main's and rebuilding it", async () => {
+    const w = await withTask();
+    await w.taskBranch("task-b", "pnpm-lock.yaml", "ours\n");
+    expect((await w.req(["integrate", ID, "T2", "task-b", "chore: deps"])).out).toContain("MERGED");
+    const mainSha = await w.pushMain({ "pnpm-lock.yaml": "theirs\n" });
+    // When the rebuild fails, it is an ordinary conflict.
+    const failed = await w.req(["sync", ID], w.repo, { TEAM_LOCKFILE_CMD: "false" });
+    expect(failed.out).toContain("CONFLICT_FILE pnpm-lock.yaml");
+    expect(failed.out).toContain(`RESULT ${ID} CONFLICT`);
+    expect(existsSync(join(w.repo, ".git", "MERGE_HEAD"))).toBe(false);
+
+    const r = await w.req(["sync", ID], w.repo, {
+      TEAM_LOCKFILE_CMD: "grep -q theirs pnpm-lock.yaml && echo rebuilt > pnpm-lock.yaml",
+    });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`RESULT ${ID} SYNCED`);
+    expect(readFileSync(join(w.repo, "pnpm-lock.yaml"), "utf8")).toBe("rebuilt\n");
+    expect(await w.git(w.repo, "rev-parse", "HEAD^2")).toBe(mainSha);
+    expect(await w.git(w.repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("resets the merge when the check fails", async () => {
+    const w = await withTask();
+    await w.pushMain({ "m.txt": "main\n" });
+    const before = await w.head();
+    const remoteBefore = await w.remoteSha(BR);
+    const r = await w.req(["sync", ID], w.repo, {
+      TEAM_CHECK_CMD: "false",
+      TEAM_CHECK_ATTEMPTS: "1",
+    });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(
+      `RESULT ${ID} CHECK_FAILED ${join(w.repo, ".build", "requests", ID, "logs", "sync.log")}`,
+    );
+    expect(await w.head()).toBe(before);
+    expect(await w.remoteSha(BR)).toBe(remoteBefore);
+  });
+
+  it("--from lands a developer's merge that solved the conflict, then removes its worktree", async () => {
+    const w = await withTask();
+    const mainSha = await w.pushMain({ "a.txt": "main a\n" });
+    expect((await w.req(["sync", ID])).out).toContain("CONFLICT");
+    // The developer: a branch from the tip of build/<id>, `git merge origin/main`, solve, commit.
+    const wt = join(w.tmp, "wt-sync");
+    await w.git(w.repo, "worktree", "add", "-q", "-b", "sync-fix", wt, BR);
+    await exec("git", ["merge", "origin/main"], wt, w.env());
+    write(wt, { "a.txt": "both\n" });
+    await w.git(wt, "add", "a.txt");
+    await w.git(wt, "commit", "-q", "--no-edit");
+    const tip = await w.head(wt);
+
+    const r = await w.req(["sync", ID, "--from", "sync-fix"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(
+      `RESULT ${ID} SYNCED ${await w.git(w.repo, "rev-parse", "--short", tip)}`,
+    );
+    expect(await w.head()).toBe(tip);
+    expect(await w.isAncestor(mainSha, "HEAD")).toBe(true);
+    expect(existsSync(wt)).toBe(false);
+    expect(await w.remoteSha(BR)).toBe(tip);
+  });
+
+  it("--from refuses a branch that lacks build/<id>'s tip or origin/main, and main itself", async () => {
+    const w = await withTask();
+    await w.pushMain({ "m.txt": "main\n" });
+    await w.git(w.repo, "fetch", "-q", "origin");
+    await w.taskBranch("no-main", "c.txt");
+    await w.git(w.repo, "branch", "only-main", "origin/main");
+    const before = await w.head();
+    for (const br of ["no-main", "only-main", "main", "nothing-here"]) {
+      const r = await w.req(["sync", ID, "--from", br]);
+      expect(r.code, br).toBe(1);
+      expect(r.out, br).toContain(`RESULT ${ID} REFUSED not_a_sync_branch`);
+    }
+    expect(await w.head()).toBe(before);
+  });
+
+  it("fast-forwards to origin's copy when GitHub's Update branch added a merge there", async () => {
+    const w = await withTask();
+    await w.pushMain({ "m.txt": "main\n" });
+    const other = await w.clone("github");
+    await w.git(other, "switch", "-q", BR);
+    await w.git(other, "merge", "-q", "--no-edit", "origin/main");
+    await w.git(other, "push", "-q", "origin", BR);
+    const updated = await w.head(other);
+    const r = await w.req(["sync", ID]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`RESULT ${ID} SYNCED up_to_date`);
+    expect(await w.head()).toBe(updated);
+  });
+
+  it("push sends build/<id> as it is and remembers it; NO_REMOTE without an origin", async () => {
+    const w = await withTask();
+    await w.taskBranch("task-b", "b.txt");
+    await w.req(["integrate", ID, "T2", "task-b", "feat: b"], w.repo, { TEAM_DRY_RUN: "1" });
+    expect(await w.remoteSha(BR)).not.toBe(await w.head());
+    const r = await w.req(["push", ID]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(
+      `RESULT ${ID} PUSHED ${await w.git(w.repo, "rev-parse", "--short", "HEAD")}`,
+    );
+    expect(await w.remoteSha(BR)).toBe(await w.head());
+    expect(w.lastPush()).toBe(await w.head());
+    await w.git(w.repo, "remote", "remove", "origin");
+    expect((await w.req(["push", ID])).out).toContain(`RESULT ${ID} NO_REMOTE`);
+  });
+});
+
+describe.concurrent("request.sh next and the one force push", () => {
+  it("refuses when the PR is not merged, its head differs, or gh fails", async () => {
+    const w = await withTask();
+    const open = await w.req(["next", ID], w.repo, { STUB_GH_VIEW: view("OPEN") });
+    expect(open.out).toContain("REFUSED pr_not_merged");
+    const other = await w.req(["next", ID], w.repo, {
+      STUB_GH_VIEW: view("MERGED", "0".repeat(40)),
+    });
+    expect(other.out).toContain("REFUSED head_mismatch");
+    const offline = await w.req(["next", ID], w.repo, { STUB_GH_FAIL: "1" });
+    expect(offline.code).toBe(1);
+    expect(offline.out).toContain(`RESULT ${ID} GH_FAILED`);
+  });
+
+  it("accepts a PR whose head is GitHub's Update-branch merge on top of ours, and later replaces that head", async () => {
+    const w = await withTask();
+    const old = await w.head();
+    await w.pushMain({ "m.txt": "main\n" });
+    const github = await w.clone("github");
+    await w.git(github, "switch", "-q", BR);
+    await w.git(github, "merge", "-q", "--no-edit", "origin/main");
+    await w.git(github, "push", "-q", "origin", BR);
+    const prHead = await w.head(github);
+    const r = await w.req(["next", ID], w.repo, { STUB_GH_VIEW: view("MERGED", prHead) });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`OLD_TIP=${old}\nRESULT ${ID} NEXT_READY`);
+    await w.taskBranch("task-b", "b.txt");
+    const merged = await w.req(["integrate", ID, "T2", "task-b", "feat: b"]);
+    expect(merged.out).toContain(`pushed ${BR}`);
+    expect(await w.remoteSha(BR)).toBe(await w.head());
+  });
+
+  it("restarts build/<id> from origin/main, prints OLD_TIP, and the next push replaces only our own push", async () => {
+    const w = await withTask();
+    const old = await w.head();
+    const mainSha = await w.pushMain({ "a.txt": "x\n" }); // the squash of the merged PR
+    const r = await w.req(["next", ID], w.repo, { STUB_GH_VIEW: view("MERGED", old) });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`OLD_TIP=${old}\nRESULT ${ID} NEXT_READY`);
+    expect(await w.head()).toBe(mainSha);
+    expect(await w.upstream()).not.toBe("origin/main");
+    expect(w.meta()).toContain("status=running\n");
+
+    await w.taskBranch("task-b", "b.txt");
+    const merged = await w.req(["integrate", ID, "T2", "task-b", "feat: b"], w.repo, {
+      TEAM_DRY_RUN: "1",
+    });
+    expect(merged.out).toContain("MERGED");
+    const dry = await w.req(["push", ID], w.repo, { TEAM_DRY_RUN: "1" });
+    expect(dry.out).toContain(`--force-with-lease=refs/heads/${BR}:${old}`);
+    const real = await w.req(["push", ID]);
+    expect(real.out).toContain("PUSHED");
+    expect(real.err).toContain("forced update");
+    expect(await w.remoteSha(BR)).toBe(await w.head());
+  });
+});
+
+describe.concurrent("request.sh claim", () => {
+  it("gives a claim to one request at a time, team-wide", async () => {
+    const w = await started();
+    const other = await w.clone("other");
+    const first = await w.req(["claim", ID, "db-schema"]);
+    expect(first.code).toBe(0);
+    expect(first.out).toContain(`RESULT ${ID} CLAIMED db-schema`);
+    expect(await w.git(w.origin, "log", "-1", "--format=%s", "refs/heads/claim/db-schema")).toBe(
+      ID,
+    );
+
+    const second = await w.req(["claim", "20260103-brief", "db-schema"], other);
+    expect(second.code).toBe(1);
+    expect(second.out).toMatch(
+      /RESULT 20260103-brief REFUSED claimed 20260105-demo Test, \d+ seconds? ago/,
+    );
+    // Asking again for a claim we hold is fine.
+    expect((await w.req(["claim", ID, "db-schema"])).out).toContain(
+      `RESULT ${ID} CLAIMED db-schema`,
+    );
+    // Only the holder gives it back.
+    const notOurs = await w.req(["claim", "20260103-brief", "db-schema", "--release"], other);
+    expect(notOurs.code).toBe(1);
+    expect(notOurs.out).toContain(`RESULT 20260103-brief REFUSED not_ours ${ID}`);
+    const released = await w.req(["claim", ID, "db-schema", "--release"]);
+    expect(released.out).toContain(`RESULT ${ID} RELEASED db-schema`);
+    expect(await w.remoteSha("claim/db-schema")).toBe("");
+    const again = await w.req(["claim", ID, "db-schema", "--release"]);
+    expect(again.out).toContain(`RESULT ${ID} RELEASED db-schema`);
+    expect((await w.req(["claim", "20260103-brief", "db-schema"], other)).out).toContain(
+      "CLAIMED db-schema",
+    );
+  });
+
+  it("loses the race when origin got another claim after it looked (the push is the arbiter)", async () => {
+    const w = await started();
+    const other = await w.clone("other");
+    expect((await w.req(["claim", ID, "db-schema"])).out).toContain("CLAIMED");
+    const claimSha = await w.remoteSha("claim/db-schema");
+    // A git that answers the first ls-remote with nothing: the other builder looked just before our claim landed.
+    const realGit = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    const gitStub = join(w.tmp, "git-stub");
+    mkdirSync(gitStub);
+    writeFileSync(
+      join(gitStub, "git"),
+      `#!/usr/bin/env bash\nif [ "$1" = ls-remote ] && [ ! -e "$STUB_GIT_SEEN" ]; then : > "$STUB_GIT_SEEN"; exit 0; fi\nexec "${realGit}" "$@"\n`,
+    );
+    chmodSync(join(gitStub, "git"), 0o755);
+    const r = await w.req(["claim", "20260103-brief", "db-schema"], other, {
+      PATH: `${gitStub}:${w.env().PATH}`,
+      STUB_GIT_SEEN: join(w.tmp, "git-seen"),
+    });
+    expect(existsSync(join(w.tmp, "git-seen"))).toBe(true);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`RESULT 20260103-brief REFUSED claimed ${ID}`);
+    expect(await w.remoteSha("claim/db-schema")).toBe(claimSha);
+  });
+
+  it("refuses a bad name and works only with an origin", async () => {
+    const w = await started();
+    expect((await w.req(["claim", ID, "DB schema"])).code).toBe(2);
+    await w.git(w.repo, "remote", "remove", "origin");
+    expect((await w.req(["claim", ID, "db-schema"])).out).toContain(`RESULT ${ID} NO_REMOTE`);
+  });
+});
+
+describe.concurrent("request.sh close", () => {
+  it("after the PR merged: back to main by fast-forward, drops both branches and our claims", async () => {
+    const w = await withTask();
+    expect((await w.req(["claim", ID, "db-schema"])).out).toContain("CLAIMED");
+    const mainSha = await w.pushMain({ "a.txt": "x\n" });
+    // `git pull` would fail without an upstream; close must not need one.
+    await w.git(w.repo, "branch", "--unset-upstream", "main");
+    const r = await w.req(["close", ID], w.repo, { STUB_GH_VIEW: view("MERGED", await w.head()) });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`RESULT ${ID} CLOSED\n`);
+    expect(await w.branchNow()).toBe("main");
+    expect(await w.head()).toBe(mainSha);
+    expect(await w.git(w.repo, "branch", "--list", BR)).toBe("");
+    expect(await w.remoteSha(BR)).toBe("");
+    expect(await w.remoteSha("claim/db-schema")).toBe("");
+    expect(w.meta()).toContain("status=done\n");
+  });
+
+  it("refuses an unmerged PR, says GH_FAILED when gh fails, and takes one mode only", async () => {
+    const w = await withTask();
+    const open = await w.req(["close", ID], w.repo, { STUB_GH_VIEW: view("OPEN") });
+    expect(open.code).toBe(1);
+    expect(open.out).toContain("REFUSED pr_not_merged");
+    expect(await w.branchNow()).toBe(BR);
+    const offline = await w.req(["close", ID], w.repo, { STUB_GH_FAIL: "1" });
+    expect(offline.out).toContain(`RESULT ${ID} GH_FAILED`);
+    expect((await w.req(["close", ID])).out).toContain(`RESULT ${ID} GH_FAILED`); // no PR at all
+    expect(await w.branchNow()).toBe(BR);
+    expect((await w.req(["close", ID, "--abandon", "--no-pr"])).code).toBe(2);
+  });
+
+  it("--abandon closes an open PR, deletes origin's branch, and prints the code graph call count", async () => {
+    const w = await withTask();
+    const r = await w.req(["close", ID, "--abandon"], w.repo, { STUB_GH_VIEW: view("OPEN") });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("CODEGRAPH_CALLS=7");
+    expect(r.out).toContain(`RESULT ${ID} CLOSED`);
+    expect(w.ghCalls()).toContain(`pr close ${BR}`);
+    expect(await w.branchNow()).toBe("main");
+    expect(await w.git(w.repo, "branch", "--list", BR)).toBe("");
+    expect(await w.remoteSha(BR)).toBe("");
+    expect(w.meta()).toContain("status=cancelled\n");
+  });
+
+  it("--no-pr ends a spike without a PR, and says branch_kept when another worktree holds the branch", async () => {
+    const w = await withTask();
+    await w.git(w.repo, "switch", "-q", "main");
+    await w.git(w.repo, "worktree", "add", "-q", join(w.tmp, "wt-req"), BR);
+    const r = await w.req(["close", ID, "--no-pr"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`RESULT ${ID} CLOSED branch_kept`);
+    expect(await w.remoteSha(BR)).toBe("");
+    expect(w.meta()).toContain("status=done\n");
+    expect(w.ghCalls()).toBe("");
+  });
+
+  it("--handover needs origin to hold exactly our tip, keeps origin's branch, and overlap shows it again", async () => {
+    const w = await withTask();
+    await w.taskBranch("task-b", "b.txt");
+    await w.req(["integrate", ID, "T2", "task-b", "feat: b"], w.repo, { TEAM_DRY_RUN: "1" });
+    const notPushed = await w.req(["close", ID, "--handover"]);
+    expect(notPushed.code).toBe(1);
+    expect(notPushed.out).toContain(`RESULT ${ID} REFUSED not_pushed`);
+    expect(await w.branchNow()).toBe(BR);
+
+    expect((await w.req(["push", ID])).out).toContain("PUSHED");
+    const tip = await w.head();
+    const r = await w.req(["close", ID, "--handover"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`RESULT ${ID} CLOSED`);
+    expect(await w.remoteSha(BR)).toBe(tip);
+    expect(await w.git(w.repo, "branch", "--list", BR)).toBe("");
+    expect(w.meta()).toContain("status=handed_over\n");
+    expect((await w.req(["overlap"])).out).toContain(`BRANCH ${BR} files=2`);
+  });
+});
+
+describe.concurrent("request.sh mark and status", () => {
+  it("mark stores a known status for the loop script and refuses an unknown one", async () => {
+    const w = await started();
+    expect((await w.req(["mark", ID, "needs_user"])).out).toContain("MARKED needs_user");
+    expect((await w.req(["status", ID])).out).toContain(`${ID} needs_user ${BR} pr=`);
+    expect((await w.req(["mark", ID, "handed_over"])).out).toContain("MARKED handed_over");
+    expect((await w.req(["mark", ID, "sleeping"])).code).toBe(2);
+    expect((await w.req(["status"])).out).toContain(
+      "The big picture of a request is in .build/requests/<id>/board.md.",
+    );
+  });
+});
+
+describe.concurrent("request.sh overlap (two builders)", () => {
+  it("lists the other builder's open branch, its areas, and the files both requests change", async () => {
+    const w = await world();
+    await w.otherPushes("build/20260102-page-brief", [
+      "apps/web/page.tsx",
+      "packages/db/schema.ts",
+    ]);
+    expect((await w.req(["new", "demo"])).code).toBe(0);
+    await w.taskBranch("task-a", "apps/web/page.tsx", "ours\n");
+    expect((await w.req(["integrate", ID, "T1", "task-a", "feat(web): page"])).code).toBe(0);
+
+    const r = await w.req(["overlap", ID]);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/BRANCH build\/20260102-page-brief files=2 last=Test, /);
+    expect(r.out).toContain("  AREA apps/web 1");
+    expect(r.out).toContain("  AREA packages/db 1");
+    expect(r.out).toContain("  SHARED apps/web/page.tsx");
+    expect(r.out).not.toContain("SHARED packages/db/schema.ts");
+    expect(r.out).toContain("RESULT overlap OK branches=1 shared=1");
+    // Our own pushed branch is not "the other builder's".
+    expect(r.out).not.toContain(`BRANCH ${BR}`);
+
+    // Without an id there is nothing to compare with; --files lists every changed file.
+    const all = await w.req(["overlap", "--files"]);
+    expect(all.out).toContain("  FILE packages/db/schema.ts");
+    expect(all.out).not.toContain("SHARED");
+    expect(all.out).not.toContain(`BRANCH ${BR}`);
+  });
+
+  it("reports no branches when nobody else has one open, and NO_REMOTE without an origin", async () => {
+    const w = await started();
+    expect((await w.req(["overlap", ID])).out).toContain("RESULT overlap OK branches=0 shared=0");
+    await w.git(w.repo, "remote", "remove", "origin");
+    const r = await w.req(["overlap", ID]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("NO_REMOTE");
+  });
+
+  it("skips every request of this clone, also one run from another worktree", async () => {
+    const w = await withTask();
+    const wt2 = join(w.tmp, "wt-second");
+    await w.git(w.repo, "worktree", "add", "-q", "--detach", wt2, "main");
+    expect((await w.req(["new", "second"], wt2)).code).toBe(0);
+    await w.commit(wt2, { "s.txt": "s\n" });
+    expect((await w.req(["push", "20260105-second"], wt2)).out).toContain("PUSHED");
+    const r = await w.req(["overlap"]);
+    expect(r.out).not.toContain("BRANCH build/");
+    expect(r.out).toContain("RESULT overlap OK branches=0");
+  });
+
+  it("drops a branch that was squash-merged but not deleted, and a branch equal to main", async () => {
+    const w = await world();
+    const other = await w.otherPushes("build/20260102-page-brief", ["apps/web/page.tsx"]);
+    await w.git(w.repo, "push", "-q", "origin", "main:refs/heads/build/20260102-empty");
+    expect((await w.req(["new", "demo"])).code).toBe(0);
+    await w.taskBranch("task-a", "apps/web/page.tsx", "theirs\n");
+    expect((await w.req(["integrate", ID, "T1", "task-a", "feat: page"])).code).toBe(0);
+    expect((await w.req(["overlap", ID])).out).toContain("BRANCH build/20260102-page-brief");
+    // GitHub squash-merges it; the branch stays.
+    await w.git(other, "switch", "-q", "main");
+    await w.git(other, "merge", "-q", "--squash", "build/20260102-page-brief");
+    await w.git(other, "commit", "-q", "-m", "feat: theirs (#1)");
+    await w.git(other, "push", "-q", "origin", "main");
+    const r = await w.req(["overlap", ID]);
+    expect(r.out).not.toContain("BRANCH build/20260102-page-brief");
+    expect(r.out).not.toContain("20260102-empty");
+    expect(r.out).toContain("RESULT overlap OK branches=0 shared=0");
+  });
+
+  it("says shared=n/a when this clone has no such request, and lists the claims", async () => {
+    const w = await world();
+    await w.otherPushes("build/20260102-page-brief", ["apps/web/page.tsx"]);
+    expect((await w.req(["claim", "20260102-page-brief", "db-schema"])).out).toContain("CLAIMED");
+    const r = await w.req(["overlap", "20260105-demo"]);
+    expect(r.out).toMatch(/\nCLAIM db-schema 20260102-page-brief Test, \d+ seconds? ago\n/);
+    expect(r.out).toContain("RESULT overlap OK branches=1 shared=n/a");
+  });
+
+  it("sees the other builder's branches from a single-branch clone too", async () => {
+    const w = await world();
+    await w.otherPushes("build/20260102-page-brief", ["apps/web/page.tsx"]);
+    const single = await w.clone("single", "--single-branch", "-b", "main");
+    const r = await w.req(["overlap"], single);
+    expect(r.out).toContain("BRANCH build/20260102-page-brief files=1");
+    expect(r.out).toContain("RESULT overlap OK branches=1");
+  });
+});
+
+describe.concurrent("request.sh adopt (two builders)", () => {
+  it("checks out a request the other builder pushed and makes its local folder", async () => {
+    const w = await world();
+    await w.otherPushes("build/20260102-page-brief", ["apps/web/page.tsx"]);
+    const r = await w.req(["adopt", "20260102-page-brief", "--kind", "spike", "--size", "large"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("ID=20260102-page-brief");
+    expect(await w.branchNow()).toBe("build/20260102-page-brief");
+    expect(existsSync(join(w.repo, "apps/web/page.tsx"))).toBe(true);
+    const m = w.meta("20260102-page-brief");
+    expect(m).not.toContain("issue=");
+    expect(m).toContain("kind=spike\n");
+    expect(m).toContain("size=large\n");
+    expect((await w.req(["status", "20260102-page-brief"])).out).toContain(
+      "20260102-page-brief running build/20260102-page-brief",
+    );
+    // A request nobody pushed cannot be adopted; a kind that is not one is refused.
+    await w.git(w.repo, "switch", "-q", "main");
+    expect((await w.req(["adopt", "20260102-nothing"])).out).toContain("REFUSED no_remote_branch");
+    expect((await w.req(["adopt", "20260102-nothing", "--kind", "feature"])).code).toBe(2);
+  });
+
+  it("works after the other builder replaced the branch, and remembers origin's tip as our last push", async () => {
+    const w = await world();
+    const other = await w.otherPushes("build/20260102-page-brief", ["apps/web/page.tsx"]);
+    expect((await w.req(["overlap"])).out).toContain("BRANCH build/20260102-page-brief");
+    await w.git(other, "commit", "-q", "--amend", "-m", "feat: theirs, again");
+    await w.git(other, "push", "-q", "-f", "origin", "build/20260102-page-brief");
+    const r = await w.req(["adopt", "20260102-page-brief"]);
+    expect(r.code).toBe(0);
+    expect(await w.head()).toBe(await w.head(other));
+    expect(w.lastPush("20260102-page-brief")).toBe(await w.head(other));
+  });
+
+  it("refuses a dirty checkout, an existing folder and an existing branch", async () => {
+    const w = await world();
+    await w.otherPushes("build/20260102-page-brief", ["apps/web/page.tsx"]);
+    const before = await w.head();
+    writeFileSync(join(w.repo, "stray.txt"), "x\n");
+    expect((await w.req(["adopt", "20260102-page-brief"])).out).toContain("REFUSED dirty");
+    rmSync(join(w.repo, "stray.txt"));
+    mkdirSync(join(w.repo, ".build", "requests", "20260102-page-brief"), { recursive: true });
+    expect((await w.req(["adopt", "20260102-page-brief"])).out).toContain("REFUSED request_exists");
+    rmSync(join(w.repo, ".build", "requests", "20260102-page-brief"), { recursive: true });
+    await w.git(w.repo, "branch", "build/20260102-page-brief", "main");
+    expect((await w.req(["adopt", "20260102-page-brief"])).out).toContain("REFUSED branch_exists");
+    expect(await w.head()).toBe(before);
+    expect(await w.branchNow()).toBe("main");
+  });
+
+  it("--again takes back a request this clone handed over, from origin's newer tip", async () => {
+    const w = await world();
+    // The other builder starts it and hands it to us; we work on it and hand it back.
+    const other = await w.clone("other");
+    expect((await w.req(["new", "brief"], other, { TEAM_TODAY: "20260103" })).code).toBe(0);
+    await w.commit(other, { "o.txt": "o\n" });
+    expect((await w.req(["push", "20260103-brief"], other)).out).toContain("PUSHED");
+    expect((await w.req(["close", "20260103-brief", "--handover"], other)).out).toContain("CLOSED");
+    expect((await w.req(["adopt", "20260103-brief"])).code).toBe(0);
+    const ours = await w.commit(w.repo, { "r.txt": "r\n" });
+    expect((await w.req(["push", "20260103-brief"])).out).toContain("PUSHED");
+    expect((await w.req(["close", "20260103-brief", "--handover"])).out).toContain("CLOSED");
+
+    expect((await w.req(["adopt", "20260103-brief"], other)).out).toContain(
+      "REFUSED request_exists",
+    );
+    const r = await w.req(["adopt", "20260103-brief", "--again"], other);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/OLD_DIR=.*\.build\/requests\/20260103-brief\.old-\d{8}T\d{6}Z/);
+    expect(await w.head(other)).toBe(ours);
+    expect(w.meta("20260103-brief", other)).toContain("status=running\n");
+    const old = readdirSync(join(other, ".build", "requests")).filter((d) =>
+      d.startsWith("20260103-brief.old-"),
+    );
+    expect(old).toHaveLength(1);
+    expect(w.lastPush("20260103-brief", other)).toBe(ours);
+  });
+});

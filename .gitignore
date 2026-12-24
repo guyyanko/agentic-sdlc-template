@@ -1,0 +1,30 @@
+# Working files of /build on this computer (requests, plans, briefs, reports, reviews, logs, backlog).
+.build/
+.claude/worktrees/
+.claude/settings.local.json
+node_modules/
+.env
+.env.*
+!.env.example
+dist/
+.next/
+next-env.d.ts
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+.DS_Store
+*.log
+*.pem
+.idea/
+.vscode/
+
+# Terraform, when the project has it
+**/.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+*.tfplan
+*.tfplan.json
+*_override.tf
+*_override.tf.json

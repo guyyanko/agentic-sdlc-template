@@ -1,0 +1,38 @@
+# Dependabot: weekly update pull requests, so security fixes do not wait for someone to notice.
+# npm: every minor and patch update in ONE pull request a week (one lockfile change); each major
+#   update gets its own pull request, because a major can need code changes.
+# github-actions: the workflows pin each action by commit; Dependabot changes the commit and the
+#   "# vX" comment.
+# cooldown: a new version must be a week old before it is proposed (a poisoned release is usually
+#   pulled by then). Security updates from Dependabot alerts do not wait for it. pnpm itself
+#   refuses anything younger than one day (minimumReleaseAge in pnpm-workspace.yaml).
+# Not covered here, updated by hand: Node (.node-version and ci.yml) and pnpm (package.json and ci.yml).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      github-actions:
+        patterns: ["*"]

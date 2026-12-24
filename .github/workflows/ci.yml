@@ -1,0 +1,42 @@
+# The check every pull request must pass, and every commit on main: lint, typecheck and unit tests
+# (pnpm check). Making it required before a merge is set once by hand: docs/runbooks/github-setup.md.
+# Each action is pinned by commit. pnpm is installed before setup-node, because setup-node's pnpm
+# cache asks pnpm where its store is.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pnpm
+        run: npm install -g pnpm@11.8.0 # pinned to the packageManager version, and a test checks it
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Lint, typecheck and unit tests
+        run: pnpm check

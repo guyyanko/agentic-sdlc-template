@@ -1,0 +1,39 @@
+# {{PROJECT_NAME}}
+
+{{PRODUCT_DESCRIPTION}}
+
+Built by a team of Claude agents: you say what you want, they plan it, build it, review it and hand you a pull request.
+
+## Start here
+
+| You want to | Do this |
+|---|---|
+| Run it on your computer | `pnpm install`, then `/dev` in Claude (or `pnpm dev`, at {{DEV_URL}}). |
+| Build, fix or change something | Start Claude in the repo (`claude --model opus`) and type `/build <what you want>`. |
+| See what is going on | `/build status`. |
+| Understand how we work | [CONTRIBUTING.md](CONTRIBUTING.md), then [docs/process/README.md](docs/process/README.md). |
+| Put the repo on GitHub | [docs/runbooks/github-setup.md](docs/runbooks/github-setup.md). |
+
+## What is in the box
+
+| Path | What |
+|---|---|
+| `.claude/` | The team: roles (`agents/`) and commands (`skills/`: `/build`, `/dev`, `/setup-project`). |
+| `docs/process/` | The method: how requests are planned, built, reviewed and merged, and how they are tracked in local files. |
+| `docs/product/`, `docs/design/`, `docs/research/` | What we are building, how it looks, and what we learned along the way. |
+| `docs/decisions.md`, `docs/architecture.md` | Decisions that are final, and how the system is put together. |
+| `scripts/team/` | The helper scripts `/build` runs (branches, merging, load, test database, code graph). |
+| `.github/`, `.githooks/` | CI on every pull request, and the guard on `main`. |
+
+## Commands
+
+```bash
+pnpm install            # also switches on the guard that blocks direct pushes to main
+pnpm dev                # the app (says "not set up yet" until the project sets it)
+pnpm check              # lint, typecheck, unit tests
+pnpm test:integration   # database tests (not set up yet in a fresh copy)
+pnpm e2e                # browser tests against their own copy of the stack (not set up yet)
+pnpm codegraph          # build the code graph the agents use to explore the code
+```
+
+Changes reach `main` only through pull requests, squash-merged.
