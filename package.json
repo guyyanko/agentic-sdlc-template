@@ -20,10 +20,10 @@
     "prepare": "sh scripts/team/install-hooks.sh || true"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.8",
+    "@biomejs/biome": "2.6.11",
     "@types/node": "24.19.2",
     "typescript": "6.0.3",
-    "vitest": "5.1.0",
+    "vitest": "5.1.2",
     "yaml": "2.9.1"
   }
 }
