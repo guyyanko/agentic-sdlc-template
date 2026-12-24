@@ -83,7 +83,7 @@ The real guard is on GitHub: the ruleset on `main` and its required checks (`doc
 
 ## Updating dependencies
 
-- **Dependabot** opens update pull requests every Monday (`.github/dependabot.yml`): all minor and patch updates together in one pull request, each major update on its own, and one for the GitHub actions. Treat them like any other pull request: merge when green. A major update may need code changes: hand it to `/build`.
+- **Dependabot** opens update pull requests every Monday (`.github/dependabot.yml`): all minor and patch updates together in one pull request, and one for the GitHub actions. Treat them like any other pull request: merge when green. It does not propose major package updates, because they may need code changes: ask `/build` for one when you want it.
 - **pnpm waits a day.** It refuses a package version younger than one day (`minimumReleaseAge` in `pnpm-workspace.yaml`), and re-checks this on every install. If an install fails with "does not meet the minimumReleaseAge constraint", wait a day. Only for an urgent security fix, name that version under `minimumReleaseAgeExclude` in the same file.
 - **Node and pnpm are updated by hand,** each in one pull request: Node in `.node-version` and `.github/workflows/ci.yml` (and `engines` in `package.json` for a new major); pnpm in `packageManager` in `package.json` and the `npm install -g pnpm@` line of `.github/workflows/ci.yml`.
 
