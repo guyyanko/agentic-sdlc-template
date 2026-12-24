@@ -1,6 +1,6 @@
 # Dependabot: weekly update pull requests, so security fixes do not wait for someone to notice.
-# npm: every minor and patch update in ONE pull request a week (one lockfile change); each major
-#   update gets its own pull request, because a major can need code changes.
+# npm: every minor and patch update in ONE pull request a week (one lockfile change). Major updates
+#   are not proposed: a major can need code changes, so it is a planned /build request.
 # github-actions: the workflows pin each action by commit; Dependabot changes the commit and the
 #   "# vX" comment.
 # cooldown: a new version must be a week old before it is proposed (a poisoned release is usually
@@ -22,6 +22,9 @@ updates:
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
