@@ -62,7 +62,8 @@ export function redact(text: string, key: string | null | undefined): string {
 
 /** Remote text on one line. */
 export function clean(text: string, max: number): string {
-  return cut(text.replace(INVISIBLE, "").replace(LINE_RUN, " "), max);
+  // Redacted before the cut: a key cut short is no longer known by its shape.
+  return cut(redact(text.replace(INVISIBLE, "").replace(LINE_RUN, " "), null), max);
 }
 
 /** Remote text on many lines: keeps line feeds and tabs. */

@@ -62,6 +62,35 @@ describe("linear board", () => {
     expect((await s.run("linear board needs")).out).toBe("no issues need you\n");
   });
 
+  it("keeps no part of a key that lies across the cut of a name, state, labels or title", async () => {
+    const s = await setup();
+    // Joined here so that no scanner takes it for a real key.
+    const key = ["lin", "api", "Q".repeat(40)].join("_");
+    const across = (before: number) => `${"n".repeat(before)} ${key}`;
+    const one = issue(s.world, 14);
+    const teamId = uid(1, 1);
+    const stateId = uid(3, 61);
+    s.world.states.push({ id: stateId, teamId, name: across(5), type: "unstarted", position: 9 });
+    const labelId = uid(4, 61);
+    const [template] = s.world.labels;
+    s.world.labels.push({
+      ...(template as (typeof s.world.labels)[number]),
+      id: labelId,
+      name: across(25),
+    });
+    const grace = s.world.users.find((u) => u.id === uid(2, 3));
+    Object.assign(grace ?? {}, { displayName: across(5) });
+    Object.assign(one, { assigneeId: uid(2, 3), stateId, labelIds: [labelId] });
+    // The title starts some 60 characters in, so these lengths put the cut inside the key.
+    for (let n = 60; n < 140; n += 3) add(s.world, 100 + n, { title: across(n) });
+    one.title = "Made-up work";
+    const r = await s.run("linear board");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("nnnnn ");
+    expect(r.out).not.toContain("lin_api_");
+    expect(r.out).not.toContain("QQ");
+  });
+
   it("stops at limits.listItems and counts the rest", async () => {
     const s = await setup({ config: { ...ACME_CONFIG, limits: { listItems: 3 } } });
     const r = await s.run("linear board");
