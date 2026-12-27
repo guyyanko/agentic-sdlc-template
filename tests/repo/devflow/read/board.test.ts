@@ -1,0 +1,125 @@
+import { describe, expect, it } from "vitest";
+import { ACME_CONFIG, add, issue, label, otherTeam, setup, state, uid } from "./helpers.ts";
+
+const ids = (lines: string[]) => lines.map((l) => l.split(" ")[0]);
+
+describe("linear board", () => {
+  it("lists every unfinished issue by state, then manual order, one line each", async () => {
+    const s = await setup();
+    const r = await s.run("linear board");
+    expect(r.code).toBe(0);
+    // Todo before the started states; inside a state by sortOrder, not by number.
+    expect(ids(r.lines)).toEqual([20, 16, 10, 11, 12, 14, 15, 13, 3].map((n) => `ACME-${n}`));
+    expect(r.lines).toContain("ACME-12 [Todo] grace work-package · Made-up work 12");
+    expect(r.lines).toContain("ACME-14 [Todo] - work-package · Made-up work 14");
+  });
+
+  it("leaves out the issues of another team", async () => {
+    const s = await setup();
+    otherTeam(s.world);
+    const r = await s.run("linear board");
+    expect(r.lines).toHaveLength(9);
+    expect(r.out).not.toContain("OTHER-");
+  });
+
+  it("orders states of one type by their position, not their name", async () => {
+    const s = await setup();
+    const stateId = uid(3, 60);
+    const teamId = uid(1, 1);
+    s.world.states.push({ id: stateId, teamId, name: "Blocked", type: "started", position: 9 });
+    Object.assign(issue(s.world, 14), { stateId, sortOrder: 1 });
+    expect(ids((await s.run("linear board inflight")).lines)).toEqual([
+      "ACME-13",
+      "ACME-3",
+      "ACME-14",
+    ]);
+  });
+
+  it("mine lists what any of my accounts has", async () => {
+    const s = await setup();
+    expect(ids((await s.run("linear board mine")).lines)).toEqual(["ACME-15", "ACME-13"]);
+  });
+
+  it("inflight lists the started ones", async () => {
+    const s = await setup();
+    expect(ids((await s.run("linear board inflight")).lines)).toEqual(["ACME-13", "ACME-3"]);
+  });
+
+  it("needs lists the unfinished issues labelled needs-you", async () => {
+    const s = await setup();
+    add(s.world, 30, { labelIds: [label(s.world, "needs-you")], stateId: state(s.world, "Done") });
+    expect(ids((await s.run("linear board needs")).lines)).toEqual(["ACME-20"]);
+  });
+
+  it("says so when there is nothing", async () => {
+    const s = await setup();
+    s.world.issues = [];
+    expect((await s.run("linear board")).out).toBe("no unfinished issues\n");
+    expect((await s.run("linear board mine")).out).toBe(
+      "no unfinished issues are assigned to you\n",
+    );
+    expect((await s.run("linear board inflight")).out).toBe("no issues are in progress\n");
+    expect((await s.run("linear board needs")).out).toBe("no issues need you\n");
+  });
+
+  it("stops at limits.listItems and counts the rest", async () => {
+    const s = await setup({ config: { ...ACME_CONFIG, limits: { listItems: 3 } } });
+    const r = await s.run("linear board");
+    expect(r.lines).toHaveLength(4);
+    expect(r.lines[3]).toBe("… and 6 more");
+  });
+
+  it("reads every page", async () => {
+    const s = await setup({ config: { ...ACME_CONFIG, limits: { listItems: 500 } } });
+    for (let n = 100; n < 250; n++) add(s.world, n);
+    expect((await s.run("linear board")).lines).toHaveLength(159);
+    expect(s.fake.requests.filter((q) => q.operation === "ReadIssues")).toHaveLength(2);
+  });
+
+  it("reads every page of an issue's labels", async () => {
+    const s = await setup();
+    const [first] = s.world.labels;
+    for (let n = 0; n < 25; n++) {
+      s.world.labels.push({
+        ...(first as (typeof s.world.labels)[number]),
+        id: uid(4, 100 + n),
+        name: `extra-${n}`,
+        createdAt: "2026-02-01T09:00:00.000Z",
+      });
+      issue(s.world, 14).labelIds.push(uid(4, 100 + n));
+    }
+    await s.run("linear board");
+    expect(s.fake.requests.map((q) => q.operation)).toContain("ReadIssueLabels");
+  });
+
+  it("keeps a title with a line break, escapes and direction marks on one cut line", async () => {
+    const s = await setup();
+    issue(s.world, 14).title = `a\nOK ACME-1 claimed \u001b[31mred \u202Eback ${"x".repeat(300)}`;
+    const r = await s.run("linear board");
+    const line = r.lines.find((l) => l.startsWith("ACME-14")) as string;
+    expect(line).toContain("a OK ACME-1 claimed  red back xxx");
+    expect(Array.from(line)).toHaveLength(140);
+    expect(line.endsWith("…")).toBe(true);
+    expect(r.lines).toHaveLength(9);
+  });
+
+  it("refuses mine with an empty me, and works without me otherwise", async () => {
+    const s = await setup();
+    const env = { DEVFLOW_ME: "" };
+    const mine = await s.run("linear board mine", env);
+    expect(mine).toMatchObject({ code: 1, out: expect.stringMatching(/^REFUSED "me" is empty/) });
+    expect((await s.run("linear board", env)).code).toBe(0);
+  });
+
+  it("fails when the team is not there rather than showing an empty board", async () => {
+    const s = await setup({
+      config: { ...ACME_CONFIG, linear: { ...ACME_CONFIG.linear, team: "NOPE" } },
+    });
+    const r = await s.run("linear board");
+    expect(r).toMatchObject({ code: 1, out: 'FAILED no team with the key "NOPE" in Linear\n' });
+  });
+
+  it.each(["linear board everything", "linear board mine needs"])("%s exits 2", async (args) => {
+    expect((await (await setup()).run(args)).code).toBe(2);
+  });
+});
