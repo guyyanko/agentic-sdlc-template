@@ -1,0 +1,205 @@
+// Files a caller names: which may be read, which may be written, and where long text goes.
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  type Stats,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { CONFIG_FILE, isInside, realTarget } from "./config.ts";
+import type { Ctx } from "./context.ts";
+import { keyFiles, knownKeys } from "./key.ts";
+import { hasKeyShape, Refusal, redact } from "./output.ts";
+import { replaceFile } from "./state.ts";
+
+const SLUG_MAX = 60;
+
+function real(path: string): string | null {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return null;
+  }
+}
+
+/** The main checkout of the git repository that holds `root`, when there is one. */
+export function mainCheckout(root: string): string | null {
+  for (let dir = root; ; dir = dirname(dir)) {
+    const dotGit = join(dir, ".git");
+    let stat: Stats;
+    try {
+      stat = lstatSync(dotGit);
+    } catch {
+      if (dirname(dir) === dir) return null;
+      continue;
+    }
+    if (stat.isDirectory()) return dir;
+    try {
+      // A linked worktree. Git records the link both ways; believe it only when both agree.
+      const line = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1];
+      if (line === undefined) return null;
+      const gitDir = resolve(dir, line.trim());
+      const back = readFileSync(join(gitDir, "gitdir"), "utf8").trim();
+      if (real(resolve(gitDir, back)) !== real(dotGit)) return null;
+      const common = resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trim());
+      return basename(common) === ".git" ? dirname(common) : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+const existing = (paths: (string | null)[]) =>
+  paths.flatMap((p) => {
+    const found = p === null ? null : real(p);
+    return found === null ? [] : [found];
+  });
+
+const temporaryFolders = () => existing([tmpdir(), "/tmp"]);
+
+/**
+ * A name as a disk that does not tell capitals apart may see it. Also folds look-alike spellings
+ * of the same letters (long s, ligatures), which such a disk opens as the plain name.
+ */
+const fold = (name: string) => name.normalize("NFKC").toUpperCase().toLowerCase();
+
+/** Path segments below `base`, folded. */
+const segments = (base: string, path: string) => fold(relative(base, path)).split(sep);
+
+function isKeyFile(ctx: Ctx, stat: Stats): boolean {
+  return keyFiles(ctx.env, ctx.cwd).some((path) => isSameFile(path, stat));
+}
+
+function isSameFile(path: string, stat: Stats): boolean {
+  try {
+    const other = statSync(path);
+    return other.ino === stat.ino && other.dev === stat.dev;
+  } catch {
+    return false;
+  }
+}
+
+const isDotEnv = (name: string) => name === ".env" || name.startsWith(".env.");
+
+/** The text of a file, for a write to Linear. */
+export function readInput(ctx: Ctx, path: string): string {
+  const refuse = (why: string) => new Refusal(`${why}: ${path}`);
+  const full = resolve(ctx.cwd, path);
+  const target = real(full);
+  if (target === null) throw refuse("no such file");
+  const allowed = existing([
+    ctx.root,
+    mainCheckout(ctx.root),
+    ...(ctx.env.DEVFLOW_FILE_ROOTS ?? "").split(":").filter((p) => p.startsWith(sep)),
+  ]).concat(temporaryFolders());
+  if (!allowed.some((base) => isInside(base, target))) {
+    throw refuse("outside the project and the temporary folders");
+  }
+  for (const name of [fold(basename(full)), fold(basename(target))]) {
+    if (isDotEnv(name) && name !== ".env.example") throw refuse("an .env file is never read");
+  }
+  if (fold(target).split(sep).includes(".git")) throw refuse("inside a .git folder");
+
+  const max = ctx.config.limits.fileBytes;
+  const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let bytes: Buffer;
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw refuse("not a regular file");
+    const now = real(full);
+    const named = now === target ? statSync(target) : null;
+    if (named === null || named.ino !== stat.ino || named.dev !== stat.dev) {
+      throw refuse("the file changed while it was read");
+    }
+    if (isKeyFile(ctx, stat)) throw refuse("this is the key file");
+    const buffer = Buffer.alloc(max + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const n = readSync(fd, buffer, length, buffer.length - length, null);
+      if (n === 0) break;
+      length += n;
+    }
+    if (length > max) throw refuse(`over ${max} bytes`);
+    bytes = buffer.subarray(0, length);
+  } finally {
+    closeSync(fd);
+  }
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw refuse("not UTF-8 text");
+  }
+  if (text.trim() === "") throw refuse("the file is empty");
+  if (hasKeyShape(text) || knownKeys(ctx.env, ctx.cwd).some((key) => text.includes(key))) {
+    throw refuse("the text holds a Linear key");
+  }
+  return text;
+}
+
+/** Text on its way to a file, without the key. */
+const withoutKeys = (ctx: Ctx, text: string) =>
+  knownKeys(ctx.env, ctx.cwd).reduce((t, key) => redact(t, key), redact(text, null));
+
+const PROTECTED = new Set([".git", ".claude", ".githooks", ".github"]);
+
+/** Write text a caller asked for to the file the caller named. */
+export function writeOutput(ctx: Ctx, path: string, text: string): void {
+  const refuse = (why: string) => new Refusal(`${why}: ${path}`);
+  const full = resolve(ctx.cwd, path);
+  const folder = real(dirname(full));
+  if (folder === null) throw refuse("no such folder");
+  const target = join(folder, basename(full));
+  // The most specific folder that holds it: the project may itself lie in a temporary one.
+  const base = existing([ctx.root])
+    .concat(temporaryFolders())
+    .filter((b) => isInside(b, target) && b !== target)
+    .sort((a, b) => b.length - a.length)[0];
+  if (base === undefined) throw refuse("outside the project and the temporary folders");
+  const parts = segments(base, target);
+  const name = parts.at(-1) as string;
+  if (
+    parts.some((p) => PROTECTED.has(p)) ||
+    parts.some((p, i) => p === "scripts" && parts[i + 1] === "devflow") ||
+    name === CONFIG_FILE ||
+    name.startsWith(".env")
+  ) {
+    throw refuse("devflow never writes there");
+  }
+  let stat: Stats | null = null;
+  try {
+    stat = lstatSync(target);
+  } catch {
+    // A new file.
+  }
+  if (stat?.isSymbolicLink()) throw refuse("is a link");
+  if (stat && !stat.isFile()) throw refuse("not a regular file");
+  if (stat && isKeyFile(ctx, stat)) throw refuse("this is the key file");
+  // Whatever it is called, a file that is the settings file is not written.
+  if (stat && isSameFile(join(folder, CONFIG_FILE), stat))
+    throw refuse("devflow never writes there");
+  replaceFile(target, withoutKeys(ctx, text), 0o644);
+}
+
+/** Keep a long text in a file under folders.out. Returns the file's path. */
+export function writeText(ctx: Ctx, slug: string, text: string): string {
+  const root = realpathSync.native(ctx.root);
+  const folder = realTarget(join(root, ctx.config.folders.out));
+  if (folder === null || !isInside(root, folder)) {
+    throw new Refusal("folders.out leads outside the project");
+  }
+  const made = mkdirSync(folder, { recursive: true }) !== undefined;
+  if (made) replaceFile(join(folder, ".gitignore"), "*\n", 0o600);
+  const safe = slug.replace(/[^A-Za-z0-9-]+/g, "-").slice(0, SLUG_MAX);
+  const path = join(folder, `${safe || "text"}.md`);
+  replaceFile(path, withoutKeys(ctx, text), 0o600);
+  return path;
+}
