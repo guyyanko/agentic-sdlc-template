@@ -21,15 +21,6 @@ import { getSection } from "../sections.ts";
 const ID =
   /^(?:[A-Za-z][A-Za-z0-9]{0,9}-[1-9][0-9]{0,8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
-const SPACE_MAX = 100;
-
-/**
- * Reading headings takes time with the square of a run of spaces, and anyone who can write a
- * comment can make one long. No text loses anything by having its longest runs cut.
- */
-const shortRuns = (markdown: string) =>
-  markdown.replace(/[ \t]{101,}/g, (spaces) => spaces.slice(0, SPACE_MAX));
-
 /** The names of the `## ` headings outside code blocks, found in one pass. */
 function sectionNames(markdown: string): string[] {
   const names = new Set<string>();
@@ -60,8 +51,8 @@ function sectionList(description: string | null, comments: Comment[]): string {
       found.set(name.toLowerCase(), { name: known.name, where: known.where.add(where) });
     }
   };
-  add(shortRuns(description ?? ""), "description");
-  for (const comment of comments) add(shortRuns(comment.body), "comment");
+  add(description ?? "", "description");
+  for (const comment of comments) add(comment.body, "comment");
   const list = [...found.values()].map((s) => `${s.name} (${[...s.where].join(", ")})`);
   return list.length === 0 ? "none" : list.join(", ");
 }
@@ -113,14 +104,14 @@ async function summary(ctx: Ctx, client: LinearClient, id: string): Promise<void
 async function section(ctx: Ctx, client: LinearClient, id: string, name: string): Promise<void> {
   const { sections } = ctx.config.linear;
   const issue = await readIssue(client, id);
-  const inDescription = getSection(shortRuns(issue.description ?? ""), name, sections);
+  const inDescription = getSection(issue.description ?? "", name, sections);
   if (inDescription !== null) {
     printCapped(ctx, `${issue.identifier} ${name} from the description`, inDescription);
     return;
   }
   const comments = await readComments(client, issue.id);
   for (const comment of comments) {
-    const text = getSection(shortRuns(comment.body), name, sections);
+    const text = getSection(comment.body, name, sections);
     if (text === null) continue;
     const by = clean(comment.author ?? "an unknown author", 40);
     const label = `${issue.identifier} ${name} from a comment by ${by}, ${comment.createdAt}`;

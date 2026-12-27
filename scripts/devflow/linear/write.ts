@@ -4,11 +4,24 @@ import type { Ctx } from "../core/context.ts";
 import { clean, Failure, Refusal, UsageError } from "../core/output.ts";
 import { rememberFetched, textHash } from "../core/state.ts";
 import { allPages, createClient, type LinearClient, LinearError } from "./client.ts";
+import * as work from "./gql/work.ts";
 import * as gql from "./gql/write.ts";
 import { createIds, type Ids } from "./ids.ts";
 import { append, type Entry, QUEUE_LOCK, queued, remove, setAttempted } from "./queue.ts";
 
-export type WriteOp = "issueCreate" | "issueUpdate" | "commentCreate" | "relationCreate";
+export type WriteOp =
+  | "issueCreate"
+  | "issueUpdate"
+  | "commentCreate"
+  | "relationCreate"
+  | "documentCreate"
+  | "documentUpdate"
+  | "projectCreate"
+  /** Changes the project itself. Only `project complete` uses it, which never queues it. */
+  | "projectUpdate"
+  /** A status update on a project. */
+  | "projectUpdateCreate"
+  | "milestoneCreate";
 export type Write = {
   op: WriteOp;
   /** What the answer names: an issue identifier or a UUID. */
@@ -156,7 +169,196 @@ async function nextOrder(client: LinearClient, teamId: unknown): Promise<number>
   return (issues.nodes[0]?.sortOrder ?? 0) + 1;
 }
 
+/** Every record of a list, for one filter. */
+async function listed<N>(
+  client: LinearClient,
+  doc: string,
+  field: string,
+  vars: object,
+): Promise<N[]> {
+  type Page = { nodes: N[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+  return allPages<N>(
+    async (after) =>
+      (await client.query<Record<string, Page>>(doc, { ...vars, after }))[field] as Page,
+  );
+}
+
+export type Doc = { id: string; title: string; content: string | null };
+
+/** The documents of exactly this title on one project or issue. */
+export async function documentsTitled(
+  client: LinearClient,
+  parent: { projectId?: unknown; issueId?: unknown },
+  title: unknown,
+): Promise<Doc[]> {
+  const on = parent.projectId
+    ? { project: { id: { eq: parent.projectId } } }
+    : { issue: { id: { eq: parent.issueId } } };
+  const found = await listed<Doc>(client, work.DOCUMENTS, "documents", {
+    filter: { ...on, title: { eq: title } },
+  });
+  return found.filter((d) => d.title === title);
+}
+
+/** The same name, however it is capitalised: that is how a name is looked up later. */
+const sameName = (a: unknown, b: unknown) =>
+  String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
+export async function projectExists(
+  client: LinearClient,
+  teamId: unknown,
+  name: unknown,
+): Promise<boolean> {
+  const all = await listed<{ name: string }>(client, work.PROJECT_NAMES, "projects", {
+    filter: { accessibleTeams: { some: { id: { eq: teamId } } } },
+  });
+  return all.some((p) => sameName(p.name, name));
+}
+
+export type Milestone = {
+  id: string;
+  name: string;
+  sortOrder: number;
+  targetDate: string | null;
+};
+
+/** The milestones of a project, in their manual order. */
+export async function milestonesOf(client: LinearClient, projectId: unknown): Promise<Milestone[]> {
+  const all = await listed<Milestone>(client, work.MILESTONES_OF, "projectMilestones", {
+    projectId,
+  });
+  return all.sort((a, b) => a.sortOrder - b.sortOrder);
+}
+
+export const hasName = (items: { name: string }[], name: unknown) =>
+  items.some((i) => sameName(i.name, name));
+
+/**
+ * The document of this id. Its text counts only when it is the one sent, so that a text that
+ * somebody changed in the meantime is never taken as read.
+ */
+async function findDocument(client: LinearClient, w: Write): Promise<object | null> {
+  const found = (await first(client, work.FIND_DOCUMENT, "documents", w.clientId)) as Doc | null;
+  if (found === null) return null;
+  const same = (found.content ?? "").trim() === String(w.input.content).trim();
+  return { id: found.id, content: same ? found.content : null };
+}
+
+/** A create that is made with `clientId` and found again by it. */
+function create(
+  doc: string,
+  field: string,
+  record: string,
+  find: (client: LinearClient, w: Write) => Promise<object | null>,
+  /** Why it must not be made any more, by the time it is sent. */
+  taken?: (client: LinearClient, w: Write) => Promise<string | null>,
+): Operation {
+  return {
+    async check(client, w, maybeWritten) {
+      const there = maybeWritten ? await find(client, w) : null;
+      if (there) return there;
+      const why = await taken?.(client, w);
+      if (why) throw new Refusal(why);
+      return null;
+    },
+    find,
+    async prepare(client, w) {
+      const input = { ...w.input, id: w.clientId };
+      return () => mutate(client, doc, { input }, field, record);
+    },
+  };
+}
+
+const byId = (doc: string, field: string) => (client: LinearClient, w: Write) =>
+  first(client, doc, field, w.clientId);
+
+const documentCreate = create(
+  work.DOCUMENT_CREATE,
+  "documentCreate",
+  "document",
+  findDocument,
+  async (client, w) =>
+    (await documentsTitled(client, w.input, w.input.title)).length > 0
+      ? "a document of this title is there already"
+      : null,
+);
+
+const documentUpdate: Operation = {
+  async check(client, w, maybeWritten) {
+    const { document } = await client.query<{ document: Doc }>(work.READ_DOCUMENT, { id: w.id });
+    // Still the text the change was made from: send it, also when it was sent before.
+    if (textHash(document.content) === w.base?.hash) return null;
+    const ours = String(w.input.content).trim();
+    if ((document.content ?? "").trim() === ours) return maybeWritten ? document : null;
+    throw new Refusal(`the document changed in Linear; run "doc get" again`);
+  },
+  async prepare(client, w) {
+    const vars = { id: w.id, input: w.input };
+    return () => mutate(client, work.DOCUMENT_UPDATE, vars, "documentUpdate", "document");
+  },
+};
+
+const projectCreate = create(
+  work.PROJECT_CREATE,
+  "projectCreate",
+  "project",
+  byId(work.FIND_PROJECT, "projects"),
+  async (client, w) =>
+    (await projectExists(client, (w.input.teamIds as string[])[0], w.input.name))
+      ? "a project of this name is there already"
+      : null,
+);
+
+const projectUpdate: Operation = {
+  // Sent before and the project is completed now: it arrived.
+  async check(client, w, maybeWritten) {
+    if (!maybeWritten) return null;
+    const { project } = await client.query<{ project: { status: { type: string } } }>(
+      work.PROJECT_STATUS_OF,
+      { id: w.id },
+    );
+    return project.status.type === "completed" ? project : null;
+  },
+  async prepare(client, w) {
+    const vars = { id: w.id, input: w.input };
+    return () => mutate(client, work.PROJECT_UPDATE, vars, "projectUpdate", "project");
+  },
+};
+
+const projectUpdateCreate = create(
+  work.PROJECT_UPDATE_CREATE,
+  "projectUpdateCreate",
+  "projectUpdate",
+  byId(work.FIND_PROJECT_UPDATE, "projectUpdates"),
+);
+
+const milestoneNamed = create(
+  work.MILESTONE_CREATE,
+  "projectMilestoneCreate",
+  "projectMilestone",
+  byId(work.FIND_MILESTONE, "projectMilestones"),
+  async (client, w) =>
+    hasName(await milestonesOf(client, w.input.projectId), w.input.name)
+      ? "a milestone of this name is there already"
+      : null,
+);
+
+const milestoneCreate: Operation = {
+  ...milestoneNamed,
+  /** A new milestone goes last. */
+  async prepare(client, w) {
+    const last = (await milestonesOf(client, w.input.projectId)).at(-1)?.sortOrder ?? 0;
+    return milestoneNamed.prepare(client, { ...w, input: { ...w.input, sortOrder: last + 1 } });
+  },
+};
+
 const OPERATIONS: Record<WriteOp, Operation> = {
+  documentCreate,
+  documentUpdate,
+  projectCreate,
+  projectUpdate,
+  projectUpdateCreate,
+  milestoneCreate,
   issueCreate: {
     check: async (client, w, maybeWritten) => (maybeWritten ? findIssue(client, w) : null),
     find: findIssue,
@@ -229,7 +431,9 @@ function noAssignee(w: Write): void {
 export function usesRememberedIds(w: { op?: WriteOp; input: Record<string, unknown> }): boolean {
   return (
     w.op === "issueCreate" ||
-    ["stateId", "addedLabelIds", "removedLabelIds"].some((field) => field in w.input)
+    ["stateId", "addedLabelIds", "removedLabelIds", "statusId", "teamIds", "projectId"].some(
+      (field) => field in w.input,
+    )
   );
 }
 

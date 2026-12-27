@@ -1,12 +1,146 @@
-// Not built yet: a later task replaces this file.
-import type { Command } from "../../core/context.ts";
-import { Failure } from "../../core/output.ts";
+// `devflow linear doc`: fetch a document into a file, and store a file as a document without
+// writing over a change that somebody else made.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import type { Command, Ctx } from "../../core/context.ts";
+import { readInput, writeOutput } from "../../core/files.ts";
+import { knownKeys } from "../../core/key.ts";
+import { clean, hasKeyShape, ok, Refusal, UsageError } from "../../core/output.ts";
+import { fetchedHash, rememberFetched, textHash } from "../../core/state.ts";
+import type { LinearClient } from "../client.ts";
+import type { Ids } from "../ids.ts";
+import {
+  beforeWrite,
+  connect,
+  type Doc,
+  documentsTitled,
+  issueRef,
+  QUEUED,
+  readIssue,
+  sendWrite,
+} from "../write.ts";
+import { checkName } from "./project.ts";
+
+type Parent = { projectId?: string; issueId?: string };
+
+/** An issue id or a UUID is an issue; anything else is the name of a project. */
+function asIssue(where: string): string | null {
+  try {
+    return issueRef(where);
+  } catch {
+    return null;
+  }
+}
+
+async function parentOf(client: LinearClient, ids: Ids, where: string): Promise<Parent> {
+  const issue = asIssue(where);
+  if (issue === null) return { projectId: await ids.project(where) };
+  return { issueId: (await readIssue(client, issue)).id };
+}
+
+/** The one document of that title, or null when there is none. */
+async function theDocument(
+  client: LinearClient,
+  parent: Parent,
+  where: string,
+  title: string,
+): Promise<Doc | null> {
+  const found = await documentsTitled(client, parent, title);
+  if (found.length > 1) {
+    throw new Refusal(
+      `there are ${found.length} documents titled "${clean(title, 60)}" on ${clean(where, 40)}; rename one in Linear`,
+    );
+  }
+  return found[0] ?? null;
+}
+
+async function get(ctx: Ctx, where: string, title: string, file: string): Promise<void> {
+  const { client, ids } = connect(ctx);
+  const parent = await parentOf(client, ids, where);
+  const document = await theDocument(client, parent, where, title);
+  if (document === null) {
+    throw new Refusal(`no document "${clean(title, 60)}" on ${clean(where, 40)}`);
+  }
+  const content = document.content ?? "";
+  writeOutput(ctx, file, content);
+  // A file that differs from the text must not pass the "unchanged" check of a later put,
+  // or "[key]" would replace what the document really holds.
+  if (readFileSync(resolve(ctx.cwd, file), "utf8") !== content) {
+    ctx.err("note: a key-like text is [key] in the file, so it cannot replace the document");
+  } else {
+    await ctx.state.lock("fetched", async () => rememberFetched(ctx.state, document.id, content));
+  }
+  const count = Array.from(content).length;
+  ok(ctx, `"${clean(title, 60)}"`, `saved to ${clean(file, 90)} (${count} characters)`);
+}
+
+async function put(ctx: Ctx, where: string, title: string, file: string): Promise<void> {
+  checkName(ctx, "title", title);
+  const content = readInput(ctx, file);
+  const { client, ids } = connect(ctx);
+  const { parent, document } = await beforeWrite(async () => {
+    const parent = await parentOf(client, ids, where);
+    return { parent, document: await theDocument(client, parent, where, title) };
+  });
+  const ref = `"${clean(title, 60)}"`;
+  let id: string;
+  let hash: string;
+  if (document === null) {
+    id = ctx.newId();
+    // Nothing was read; this only says which record the returned text belongs to.
+    hash = textHash("");
+  } else {
+    // "doc get" does not count such a text as fetched, so advising it would lead in a circle.
+    const live = document.content ?? "";
+    if (hasKeyShape(live) || knownKeys(ctx.env, ctx.cwd).some((key) => live.includes(key))) {
+      throw new Refusal(`${ref} holds a Linear key or text like one; remove it in Linear`);
+    }
+    const known = fetchedHash(ctx.state, document.id);
+    if (known === null) {
+      throw new Refusal(
+        `${ref} was never fetched here; run "doc get" first, then change that text`,
+      );
+    }
+    if (known !== textHash(document.content)) {
+      throw new Refusal(`${ref} changed in Linear; run "doc get" again`);
+    }
+    id = document.id;
+    hash = known;
+  }
+  const base = { kind: "document" as const, id, hash };
+  const sent = await sendWrite(
+    ctx,
+    client,
+    ids,
+    document === null
+      ? {
+          op: "documentCreate",
+          ref,
+          what: "new document",
+          input: { title, content, ...parent },
+          clientId: id,
+          base,
+        }
+      : { op: "documentUpdate", ref, what: "document", id, input: { content }, base },
+  );
+  if (sent.status === "queued") return ok(ctx, ref, QUEUED);
+  const count = Array.from(content).length;
+  ok(ctx, ref, `${document === null ? "created" : "updated"} (${count} characters)`);
+}
 
 export const command: Command = {
   needsConfig: true,
   live: true,
-  usage: '  doc get|put PROJECT|ID "TITLE" FILE',
-  async run() {
-    throw new Failure("not built yet");
+  usage: `  doc get|put PROJECT|ID "TITLE" FILE
+  get saves the document to FILE; put creates it, or replaces it (run get first)
+  PROJECT: its exact name; ID: an issue id such as ACME-12, or an issue UUID
+  Example: doc get Harbor "Release notes" notes.md`,
+  async run(ctx, args) {
+    const [action, where, title, file, ...more] = args;
+    if ((action !== "get" && action !== "put") || file === undefined || more.length > 0) {
+      throw new UsageError('doc takes get or put, then PROJECT or ID, "TITLE" and FILE');
+    }
+    const run = action === "get" ? get : put;
+    await run(ctx, where as string, title as string, file);
   },
 };

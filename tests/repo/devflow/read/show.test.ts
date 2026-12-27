@@ -66,14 +66,14 @@ describe("linear show ID", () => {
   it("is quick with very many headings and very long runs of spaces", async () => {
     const s = await setup();
     const many = Array.from({ length: 10_000 }, (_, n) => `## h${n}`).join("\n");
-    const wide = `## a${" ".repeat(60_000)}b`;
+    const wide = `## a${" ".repeat(120_000)}b`;
     issue(s.world, 14).description = `${many}\n${wide}`;
     comment(s.world, 14, `${wide}\n## Plan\ntext`, "2026-01-07T09:00:00.000Z");
     const from = performance.now();
     expect((await s.run("linear show ACME-14")).code).toBe(0);
     expect((await s.run("linear show ACME-14 Plan")).out).toContain("text");
-    // Each took ten seconds or more before; far above what a loaded computer needs now.
-    expect(performance.now() - from).toBeLessThan(5000);
+    // Square-time heading reading takes many seconds here; linear reading takes well under one.
+    expect(performance.now() - from).toBeLessThan(3000);
   }, 60_000);
 
   it("uses the copy when Linear cannot be reached, and says what it does not know", async () => {

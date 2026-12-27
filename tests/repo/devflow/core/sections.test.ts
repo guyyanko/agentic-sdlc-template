@@ -36,6 +36,21 @@ describe("getSection", () => {
     expect(getSection("## plan\nx\n## sPEC\ny", "Plan", DOCS)).toBe("## plan\nx");
   });
 
+  it("reads headings with spaces and closing # marks around the name", () => {
+    for (const line of ["## Plan", "##\tPlan  ", "  ## Plan ##  ", "## Plan #"]) {
+      expect(getSection(`${line}\nx`, "Plan", DOCS), line).toBe(`${line}\nx`);
+    }
+    expect(getSection("##Plan\nx", "Plan", DOCS)).toBeNull();
+    expect(getSection("## Plan#\nx", "Plan", DOCS)).toBeNull();
+  });
+
+  it("reads a line with 200,000 spaces in a heading in well under the time square work needs", () => {
+    const wide = `## a${" ".repeat(200_000)}b`;
+    const from = performance.now();
+    expect(getSection(`${wide}\n## Plan\nx`, "Plan", DOCS)).toBe("## Plan\nx");
+    expect(performance.now() - from).toBeLessThan(2000);
+  }, 60_000);
+
   it("gives null for a missing section", () => {
     expect(getSection("## Planning\n#Plan\n### Plan", "Plan", DOCS)).toBeNull();
   });

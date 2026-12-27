@@ -17,9 +17,13 @@ function scan(markdown: string): { lines: Line[]; openFence: boolean } {
       fence = mark[1];
       return line;
     }
-    const heading = /^ {0,3}(#{1,2})(?:[ \t]+(.*?))?[ \t]*$/.exec(text);
+    // The end is trimmed first: a pattern that does it takes square time on a long run of spaces.
+    const heading = /^ {0,3}(#{1,2})(?=[ \t]|$)(.*)$/.exec(text.trimEnd());
     if (!heading) return line;
-    const title = (heading[2] ?? "").replace(/(^|[ \t])#+$/, "").trim();
+    const title = (heading[2] ?? "")
+      .trim()
+      .replace(/(^|[ \t])#+$/, "")
+      .trim();
     return { text, level: heading[1]?.length ?? 0, title: title.toLowerCase() };
   });
   return { lines, openFence: fence !== null };
