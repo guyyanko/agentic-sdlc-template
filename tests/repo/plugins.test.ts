@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { parsePrompts } from "../../scripts/devflow/flow/prompts.ts";
 
 // The two outside plugins are pinned to audited commits. These tests keep the pins, the page that
 // explains them and the decision log in step, and keep every agent from installing a plugin.
@@ -163,32 +164,32 @@ describe("nothing installs a plugin for an agent", () => {
 describe("the plugins in /build", () => {
   const prompts = read(".claude/skills/build/prompts.md");
   const protocol = read("docs/process/protocol.md");
-  const parseBlocks = (text: string) =>
-    [...text.matchAll(/## [^\n]*`subagent_type: "([a-z-]+)"[^\n]*\n+```\n([\s\S]*?)\n```/g)].map(
-      (m) => ({ role: m[1] as string, body: m[2] as string }),
-    );
-  const blocks = parseBlocks(prompts);
-  const block = (role: string) => blocks.find((b) => b.role === role)?.body ?? "";
+  // Read with the same strict reader the `prompt` command uses: a problem in it throws here.
+  const file = parsePrompts(prompts);
+  const blocks = [...file.prompts.values()];
+  const block = (name: string) => file.prompts.get(name)?.text ?? "";
   const egmWord = /\begm\b/i;
   const writesIntoRepo = (text: string) => /egm-(bootstrap|lite)/.test(text);
 
-  it("pastes the Unslop paragraph only into the developer prompt, and the designer prompt asks for the skill", () => {
-    const para = prompts.match(/\nUNSLOP:\n\n```\n([\s\S]*?)\n```/)?.[1] ?? "";
+  it("pastes the Unslop paragraph only into developer prompts, and the designer prompt asks for the skill", () => {
+    const para = file.paragraphs.get("UNSLOP") ?? "";
     for (const needle of ["unslop:unslop", "snapshot.mjs", "docs/process/plugins.md"]) {
       expect(para, needle).toContain(needle);
     }
-    expect(block("developer")).toContain("<UNSLOP");
-    for (const { role, body } of blocks) {
-      if (role !== "developer") expect(body, role).not.toContain("<UNSLOP");
+    expect(block("developer")).toContain("<UNSLOP>");
+    for (const { name, role, same, text } of blocks) {
+      if (role === "developer" && !same) expect(text, name).toContain("<UNSLOP>");
+      else expect(text, name).not.toContain("<UNSLOP");
     }
-    expect(block("ux-designer")).toContain("unslop:unslop");
-    expect(block("ux-designer")).toContain("## Direction");
+    expect(block("design")).toContain("unslop:unslop");
+    expect(block("design")).toContain("## Direction");
   });
 
   it("has a lead-planner variant that reads the egm report from the request folder", () => {
-    expect(prompts).toContain("After a person-run egm review of the plan:");
-    expect(prompts).toContain("<REQ_DIR>/egm-review.md");
-    expect(prompts).toContain("## egm review");
+    expect(file.prompts.get("plan-egm")?.role).toBe("lead-planner");
+    expect(block("plan-egm")).toContain("A person ran an egm review of this plan.");
+    expect(block("plan-egm")).toContain("<REQ_DIR>/egm-review.md");
+    expect(block("plan-egm")).toContain("## egm review");
     const layout = protocol.match(/```\n(\.build\/requests\/<id>\/\n[\s\S]*?)\n```/)?.[1] ?? "";
     expect(layout).toMatch(/^ {2}egm-review\.md /m);
   });
@@ -201,9 +202,10 @@ describe("the plugins in /build", () => {
     expect(section6).toContain("egm");
     expect(section6).toContain("3");
     expect(read("ORCHESTRATE.md")).toContain("egm");
-    for (const { role, body } of blocks) {
-      if (role !== "lead-planner") expect(body, role).not.toMatch(egmWord);
+    for (const { name, text } of blocks) {
+      if (name !== "plan-egm") expect(text, name).not.toMatch(egmWord);
     }
+    for (const [name, text] of file.paragraphs) expect(text, name).not.toMatch(egmWord);
   });
 
   it("never names the egm skills that write into the repo", () => {
@@ -217,15 +219,12 @@ describe("the plugins in /build", () => {
   });
 
   it("asks the first-version designer variant for the skill and the direction section", () => {
-    const variant =
-      prompts.match(
-        /Variant, the first version of a product definition[^\n]*\n\n```\n([\s\S]*?)\n```/,
-      )?.[1] ?? "";
+    const variant = block("design-first-version");
     expect(variant).toContain("unslop:unslop");
     expect(variant).toContain("## Direction");
   });
 
-  it("mentions egm in no prompt block except the lead-planner variant after a person-run review", () => {
+  it("mentions egm in no fenced text except the lead-planner variant after a person-run review", () => {
     const fenced = [...prompts.matchAll(/\n```\n([\s\S]*?)\n```/g)].map((m) => m[1] as string);
     const withEgm = fenced.filter((b) => egmWord.test(b));
     expect(withEgm).toHaveLength(1);
@@ -286,7 +285,7 @@ describe("the plugins in /build", () => {
   });
 
   it("the parser finds all seven roles and the egm checks fire on known-bad input (positive control)", () => {
-    expect(blocks.map((b) => b.role).sort()).toEqual([
+    expect([...new Set(blocks.map((b) => b.role))].sort()).toEqual([
       "developer",
       "gate-checker",
       "lead-planner",

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { fillPrompt, parsePrompts, safetyBlock } from "../../scripts/devflow/flow/prompts.ts";
 import { LINEAR_COMMANDS } from "../../scripts/devflow/linear/commands/index.ts";
 
 // The team kit is prose that agents follow to the letter, so a wrong path or a role that does not
@@ -35,9 +36,10 @@ const PLANNING_ROLES = ["product-manager", "ux-designer", "lead-planner"];
 const COORDINATOR_ONLY =
   "You never edit `board.md`, `needs-user.md` or the backlog; the coordinator does.";
 
-const promptBlocks = (prompts: string) => [
-  ...prompts.matchAll(/## [^\n]*`subagent_type: "([a-z-]+)"[^\n]*\n+```\n([\s\S]*?)\n```/g),
-];
+const PROMPTS_FILE = ".claude/skills/build/prompts.md";
+/** Read with the same strict reader the `prompt` command uses: a problem in it throws here. */
+const delegation = () => parsePrompts(read(PROMPTS_FILE));
+const prompt = (name: string) => delegation().prompts.get(name)?.text ?? "";
 
 const ROLES = [
   "product-manager",
@@ -120,12 +122,13 @@ describe("roles", () => {
       expect(text, role).toContain(COORDINATOR_ONLY);
       expect(text, role).not.toContain("mcp__linear__");
     }
-    // The delegation prompts say the same: one block per role, each pasting the FILES paragraph.
-    const prompts = read(".claude/skills/build/prompts.md");
-    const blocks = promptBlocks(prompts);
-    expect(blocks.map((m) => m[1]).sort()).toEqual([...ROLES].sort());
-    for (const m of blocks) expect(m[2], m[1]).toContain("<FILES>");
-    expect(prompts.match(/\nFILES:\n\n```\n([\s\S]*?)\n```/)?.[1]).toContain(COORDINATOR_ONLY);
+    // The delegation prompts say the same: every prompt for a new agent pastes the FILES paragraph.
+    // A message to the same agent does not: that agent has had it.
+    const file = delegation();
+    const fresh = [...file.prompts.values()].filter((p) => !p.same);
+    expect(new Set(fresh.map((p) => p.role))).toEqual(new Set(ROLES));
+    for (const p of fresh) expect(p.text, p.name).toContain("\n<FILES>\n");
+    expect(file.paragraphs.get("FILES")).toContain(COORDINATOR_ONLY);
     expect(read("docs/process/safety.md")).toContain(
       "Do not edit `board.md`, `needs-user.md` or the backlog; the coordinator does.",
     );
@@ -137,12 +140,15 @@ describe("roles", () => {
     }
   });
 
-  it("delegates in /build only to roles that exist", () => {
-    const prompts = read(".claude/skills/build/prompts.md");
-    const used = [...prompts.matchAll(/subagent_type: "([a-z-]+)"/g)].map((m) => m[1] as string);
+  it("delegates in /build only to roles that exist, and has a prompt for each", () => {
+    const used = [...delegation().prompts.values()].map((p) => p.role);
     expect(used.length).toBeGreaterThan(0);
     for (const role of used) expect(ROLES, role).toContain(role);
     for (const role of ROLES) expect(used, role).toContain(role);
+    // Also a role named in the text for people.
+    for (const m of read(PROMPTS_FILE).matchAll(/subagent_type: "([a-z-]+)"/g)) {
+      expect(ROLES).toContain(m[1]);
+    }
   });
 });
 
@@ -209,16 +215,14 @@ describe("task tracking in local files", () => {
 
 describe("the product definition mode", () => {
   const template = read("docs/process/templates/product-definition.md");
-  const prompts = read(".claude/skills/build/prompts.md");
   const role = read(".claude/agents/product-manager.md");
   const roleSection = role.slice(
     role.indexOf("## Product definition\n"),
     role.indexOf("## Do not\n"),
   );
   it("has the product manager fill a table of what the product must do", () => {
-    const start = prompts.indexOf("Mode: product definition.");
-    expect(start).toBeGreaterThan(0);
-    const variant = prompts.slice(start, prompts.indexOf("\n```", start));
+    const variant = prompt("definition");
+    expect(variant).toContain("Mode: product definition.");
     expect(variant).toMatch(/what the product must do[^.]*table/i);
     expect(roleSection).toMatch(/What the product must do:\*\* a table/);
     const section = template.slice(template.indexOf("\n## What the product must do\n"));
@@ -238,7 +242,7 @@ describe("the product definition mode", () => {
       expect(template, heading).toContain(`\n## ${heading}\n`);
     }
     expect(read(".claude/agents/lead-planner.md")).toContain("What the stack must allow");
-    expect(prompts).toContain('"What the stack must allow" list');
+    expect(prompt("plan-product")).toContain('"What the stack must allow" list');
   });
 
   it("is reachable from /build, through a step list that uses its template and file", () => {
@@ -249,14 +253,29 @@ describe("the product definition mode", () => {
     const steps = sizes.slice(start, sizes.indexOf("\n## Spike\n"));
     expect(steps).toContain("REQ_DIR/definition.md");
     for (const r of PLANNING_ROLES) expect(steps, r).toContain(`\`${r}\``);
-    expect(prompts).toContain("docs/process/templates/product-definition.md");
+    expect(prompt("definition")).toContain("docs/process/templates/product-definition.md");
   });
 
   it("has a REF word of its own in every copy of the return contract", () => {
-    for (const doc of ["docs/process/protocol.md", ".claude/skills/build/prompts.md"]) {
-      expect(read(doc), doc).toMatch(/\nREF: <id>\/<[^\n]*\| definition \|/);
+    expect(read("docs/process/protocol.md")).toMatch(/\nREF: <id>\/<[^\n]*\| definition \|/);
+    // In prompts.md the contract is one paragraph, and each prompt's Ref line fills it.
+    const file = delegation();
+    expect(file.paragraphs.get("RETURN")).toContain("\nREF: <ID>/<REF>\n");
+    for (const name of ["definition", "definition-answers"]) {
+      expect(file.prompts.get(name)?.ref, name).toBe("definition");
     }
     expect(role).toContain("\nREF: <id>/<spec | definition>\n");
+  });
+
+  it("gives every prompt a REF word that the protocol's return contract lists", () => {
+    const line = read("docs/process/protocol.md").match(/\nREF: <id>\/<(.*)>\n/)?.[1] ?? "";
+    const listed = line.split(" | ");
+    expect(listed).toContain("T<n>");
+    const spelled = (ref: string) =>
+      ref.replace(/<(TASK|NEW_TASK)>/, "T<n>").replace("<MILESTONE>", "M<n>");
+    for (const p of delegation().prompts.values()) {
+      expect(listed, p.name).toContain(spelled(p.ref));
+    }
   });
 });
 
@@ -351,16 +370,29 @@ describe("the UI design skill (Unslop)", () => {
 });
 
 describe("safety", () => {
-  it("protects the other live systems in the table, the paste-in block and the developers' prompt", () => {
+  it("protects the other live systems in the table, the paste-in block and every new agent's prompt", () => {
     const safety = read("docs/process/safety.md");
     const table = safety.slice(0, safety.indexOf("## Block to paste into a brief"));
     const block = safety.slice(safety.indexOf("## Block to paste into a brief"));
-    const prompts = read(".claude/skills/build/prompts.md");
-    const docker = prompts.slice(prompts.indexOf("DOCKER:"), prompts.indexOf("## Product manager"));
     expect(table).toMatch(/\n\| Other live systems \|/);
-    for (const [where, text] of Object.entries({ block, docker })) {
-      expect(text, where).toMatch(/other live systems/i);
-    }
+    expect(block).toMatch(/other live systems/i);
+    // A prompt has no copy of the rules: it has the slot, and the block is put there.
+    const pasted = safetyBlock(safety);
+    expect(pasted).toMatch(/other live systems/i);
+    expect(pasted).toMatch(
+      /anything else you did not create[^.]*: never stop, restart or connect to it/i,
+    );
+    expect(pasted).toMatch(/never remove a volume/i);
+    expect(pasted).toContain("`docs/process/safety.md`");
+    const file = delegation();
+    expect(read(PROMPTS_FILE)).not.toContain(pasted.split("\n")[0] as string);
+    const fresh = [...file.prompts.values()].filter((p) => !p.same);
+    expect(fresh.length).toBeGreaterThan(ROLES.length);
+    for (const p of fresh) expect(p.text, p.name).toContain("\n<SAFETY>\n");
+    const values = Object.fromEntries(
+      [...read(PROMPTS_FILE).matchAll(/<([A-Z_]+)>/g)].map((m) => [m[1] as string, "x"]),
+    );
+    expect(fillPrompt(file, "developer", { ...values, SAFETY: pasted })).toContain(pasted);
     // The shared test database has one name, in the script and in both places that protect it.
     const name = read("scripts/team/testpg.sh").match(/TEAM_TESTPG_NAME:-([a-z-]+)\}/)?.[1];
     expect(name).toBeDefined();
@@ -469,20 +501,33 @@ describe("the kit and its scripts agree", () => {
     expect(listed.has("verify-WP-*.md")).toBe(true);
     expect(listed.has("reviews/T*-r*.md")).toBe(true);
     const missing: string[] = [];
-    for (const doc of [
-      ".claude/skills/build/prompts.md",
-      ".claude/skills/build/sizes.md",
-      "ORCHESTRATE.md",
-    ]) {
-      const text = norm(read(doc)).replace(/\*\/\.build\/requests\/\*/g, "REQ_DIR");
+    // The slots of prompts.md, spelled as the layout spells them.
+    const slots: Record<string, string> = {
+      REQ_DIR: "REQ_DIR",
+      TASK: "T<n>",
+      NEW_TASK: "T<n>",
+      MILESTONE: "M<n>",
+      WP: "WP-<w>",
+      ROUND: "<k>",
+      SPECIALIST_NAME: "<kind>",
+      PLAN_FILE: "plan.md",
+    };
+    const spelled = (text: string) =>
+      text.replace(/<([A-Z_]+)>/g, (whole, name: string) => slots[name] ?? whole);
+    let checked = 0;
+    for (const doc of [PROMPTS_FILE, ".claude/skills/build/sizes.md", "ORCHESTRATE.md"]) {
+      const text = norm(spelled(read(doc))).replace(/\*\/\.build\/requests\/\*/g, "REQ_DIR");
       for (const m of text.matchAll(
         /(?:REQ_DIR|\.build\/requests\/\*)\/([A-Za-z][A-Za-z0-9*._/-]*)/g,
       )) {
         const name = (m[1] as string).replace(/[.,;:]+$/, "");
+        if (doc === PROMPTS_FILE) checked += 1;
         if (!listed.has(name)) missing.push(`${doc}: ${name}`);
       }
     }
     expect(missing).toEqual([]);
+    // The check really reads the prompts' file names.
+    expect(checked).toBeGreaterThan(30);
     // Positive control: a file nobody lists is caught.
     expect(listed.has("state.json")).toBe(false);
   });
