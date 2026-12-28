@@ -1,5 +1,6 @@
 // The one way this tool talks to Linear. Every way a call can fail becomes a LinearError with a
 // kind that says whether a write may have happened. The key stays inside a closure.
+import { redact } from "../core/output.ts";
 
 export type LinearClient = {
   query<T>(doc: string, vars?: object): Promise<T>;
@@ -57,12 +58,13 @@ const CONTROLS = /[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g;
 // biome-ignore-end lint/suspicious/noControlCharactersInRegex: removing them is the point
 
 /**
- * Remote text as one clean line of at most `max` characters. The key is taken out after the
- * cleaning, so a hidden character cannot split it, and before the cut, so no half of it stays.
+ * Remote text as one clean line of at most `max` characters. The key, and anything shaped like a
+ * Linear key, is taken out after the cleaning, so a hidden character cannot split it, and before
+ * the cut, so no half of it stays.
  */
 export function oneLine(text: string, max: number, key = ""): string {
   let line = text.replace(INVISIBLE, "").replace(ANSI, " ").replace(CONTROLS, " ").trim();
-  if (key !== "") line = line.replaceAll(key, "[key]");
+  line = redact(line, key);
   const chars = Array.from(line);
   return chars.length <= max ? line : `${chars.slice(0, max - 1).join("")}…`;
 }

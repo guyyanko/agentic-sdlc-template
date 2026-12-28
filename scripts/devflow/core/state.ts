@@ -167,11 +167,38 @@ export function textHash(text: string | null): string {
     .digest("hex");
 }
 
-export function rememberFetched(state: JsonStore, id: string, text: string | null): void {
-  const all = state.read<Record<string, string>>("fetched") ?? {};
-  state.write("fetched", { ...all, [id]: textHash(text) });
+/** How many files are remembered; the oldest go first. */
+const FETCHED_KEPT = 1000;
+
+type Fetched = { id: string; hash: string };
+
+/**
+ * What was read, by the real path of the file it was saved to, oldest first. A file of the older
+ * form, or any content of another shape, holds nothing.
+ */
+function records(state: JsonStore): [string, Fetched][] {
+  const all = state.read<{ version?: unknown; files?: unknown } | null>("fetched");
+  const files = all?.version === 2 ? all.files : null;
+  if (typeof files !== "object" || files === null || Array.isArray(files)) return [];
+  return Object.entries(files as Record<string, Partial<Fetched> | null>).filter(
+    (e): e is [string, Fetched] => typeof e[1]?.id === "string" && typeof e[1].hash === "string",
+  );
 }
 
-export function fetchedHash(state: JsonStore, id: string): string | null {
-  return state.read<Record<string, string>>("fetched")?.[id] ?? null;
+/** `file` is the real path the text was saved to; it stands for one text only. */
+export function rememberFetched(
+  state: JsonStore,
+  file: string,
+  id: string,
+  text: string | null,
+): void {
+  const others = records(state).filter(([path]) => path !== file && existsSync(path));
+  const kept = [...others, [file, { id, hash: textHash(text) }] as const].slice(-FETCHED_KEPT);
+  state.write("fetched", { version: 2, files: Object.fromEntries(kept) });
+}
+
+/** The hash of what `file` was saved from, when that was the text of `id`. */
+export function fetchedHash(state: JsonStore, file: string, id: string): string | null {
+  const found = records(state).find(([path]) => path === file)?.[1];
+  return found?.id === id ? found.hash : null;
 }

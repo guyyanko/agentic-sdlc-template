@@ -15,6 +15,7 @@ import {
   rig,
   uid,
   type World,
+  withSaved,
 } from "./examples.ts";
 
 afterAll(cleanup);
@@ -142,12 +143,14 @@ describe("every command on a large world", () => {
     async (_, example) => {
       const r = await rig(largeWorld(), { DEVFLOW_LINEAR_KEY: "test-key-not-real" });
       try {
+        const before = [];
         for (const args of example.before ?? []) {
           const set = await r.run(args);
           if (notBuilt(set)) return;
           expect(set.code, set.out).toBe(0);
+          before.push(set);
         }
-        const run = await r.run(example.args);
+        const run = await r.run(withSaved(r.cwd, example.args, before));
         if (notBuilt(run)) return;
         // An example that fails measures nothing. setup --check answers 0 here: nothing is missing.
         expect(run.code, `${run.out}${run.err}`).toBe(0);

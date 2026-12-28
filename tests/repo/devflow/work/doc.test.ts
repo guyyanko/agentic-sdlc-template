@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as stateModule from "../../../../scripts/devflow/core/state.ts";
@@ -31,11 +31,14 @@ function add(t: Rig, n: number, change: Partial<World["documents"][number]> = {}
 }
 const get = (t: Rig, file = "got.md", title = "Notes", where = "Harbor") =>
   t.run("doc", "get", where, title, file);
-const put = (t: Rig, text: string, title = "Notes", where = "Harbor") =>
-  t.run("doc", "put", where, title, t.file("put.md", text));
+const put = (t: Rig, text: string, title = "Notes", where = "Harbor", file = "put.md") =>
+  t.run("doc", "put", where, title, t.file(file, text));
+/** Changes the file that `get` saved, and sends that same file. */
+const putBack = (t: Rig, text: string, title = "Notes") => put(t, text, title, "Harbor", "got.md");
 const contents = (t: Rig) => t.world.documents.map((d) => d.content);
 const read = (t: Rig, name: string) => readFileSync(join(t.cwd, name), "utf8");
-const fetched = (t: Rig) => t.state<Record<string, string>>("fetched");
+type Fetched = { files: Record<string, { id: string; hash: string }> };
+const fetched = (t: Rig) => t.state<Fetched>("fetched").files;
 
 describe("doc put", () => {
   it("creates a document on a project, and a second put changes it", async () => {
@@ -71,7 +74,7 @@ describe("doc put", () => {
     add(t, 1);
     const r = await put(t, "Mine\n");
     expect(r.out).toBe(
-      'REFUSED "Notes" was never fetched here; run "doc get" first, then change that text\n',
+      'REFUSED "Notes" was not fetched into this file; run "doc get" into a new file, then change and put that file\n',
     );
     expect(contents(t)).toEqual(["Old text\n"]);
     expect(asked(t, UPDATE)).toEqual([]);
@@ -82,8 +85,10 @@ describe("doc put", () => {
     const document = add(t, 1);
     await get(t);
     document.content = "Somebody else\n";
-    const r = await put(t, "Mine\n");
-    expect(r.out).toBe('REFUSED "Notes" changed in Linear; run "doc get" again\n');
+    const r = await putBack(t, "Mine\n");
+    expect(r.out).toBe(
+      'REFUSED "Notes" changed in Linear since this file was fetched; run "doc get" into a new file and redo your change there\n',
+    );
     expect(contents(t)).toEqual(["Somebody else\n"]);
     expect(asked(t, UPDATE)).toEqual([]);
   });
@@ -126,24 +131,26 @@ describe("doc put", () => {
     const t = rigged();
     add(t, 1);
     await get(t);
-    t.fake.fail({ operation: UPDATE, kind: "timeout_after" });
-    expect((await put(t, "Ours\n")).out).toBe('OK "Notes" updated (5 characters)\n');
+    t.fake.fail({ operation: UPDATE, kind: "drop_after" });
+    expect((await putBack(t, "Ours\n")).out).toBe('OK "Notes" updated (5 characters)\n');
     expect(contents(t)).toEqual(["Ours\n"]);
     expect(asked(t, UPDATE)).toHaveLength(1);
-    expect((await put(t, "Next\n")).code).toBe(0);
+    expect((await putBack(t, "Next\n")).code).toBe(0);
   });
 
   it("keeps an update that cannot be sent, and rejects it when the text changed since", async () => {
     const t = rigged();
     const document = add(t, 1);
     await get(t);
-    t.fake.fail({ operation: UPDATE, kind: "timeout_before", times: 2 });
-    const r = await put(t, "Ours\n");
+    t.fake.fail({ operation: UPDATE, kind: "http_500", times: 2 });
+    const r = await putBack(t, "Ours\n");
     expect(r.out).toMatch(/^OK "Notes" queued: Linear cannot be reached/);
     expect(queue(t)).toHaveLength(1);
     document.content = "Somebody else\n";
     const next = await get(t, "again.md");
-    expect(next.err).toContain('the document changed in Linear; run "doc get" again');
+    expect(next.err).toContain(
+      'the document changed in Linear since this file was fetched; run "doc get" into a new file',
+    );
     expect(rejected(t)).toMatchObject([{ op: "documentUpdate" }]);
     expect(queue(t)).toEqual([]);
     expect(contents(t)).toEqual(["Somebody else\n"]);
@@ -153,15 +160,15 @@ describe("doc put", () => {
     const t = rigged();
     add(t, 1);
     await get(t);
-    t.fake.fail({ operation: UPDATE, kind: "timeout_before", times: 2 });
-    await put(t, "Ours\n");
-    expect((await put(t, "Next\n")).out).toBe('OK "Notes" updated (5 characters)\n');
+    t.fake.fail({ operation: UPDATE, kind: "http_500", times: 2 });
+    await putBack(t, "Ours\n");
+    expect((await putBack(t, "Next\n")).out).toBe('OK "Notes" updated (5 characters)\n');
     expect(contents(t)).toEqual(["Next\n"]);
   });
 
   it("rejects a kept new document when one of that title is there by then", async () => {
     const t = rigged();
-    t.fake.fail({ operation: CREATE, kind: "timeout_before", times: 2 });
+    t.fake.fail({ operation: CREATE, kind: "http_500", times: 2 });
     expect((await put(t, "Ours\n")).out).toMatch(/queued/);
     add(t, 1);
     const next = await get(t);
@@ -177,8 +184,10 @@ describe("doc put", () => {
       if (made) made.content = "Somebody else\n";
     });
     expect((await put(t, "Ours\n")).code).toBe(0);
+    // No text of ours came back, so nothing is recorded for the file.
+    expect(existsSync(t.stateFile("fetched"))).toBe(false);
     expect((await put(t, "Mine\n")).out).toBe(
-      'REFUSED "Notes" changed in Linear; run "doc get" again\n',
+      'REFUSED "Notes" was not fetched into this file; run "doc get" into a new file, then change and put that file\n',
     );
     expect(contents(t)).toEqual(["Somebody else\n"]);
   });
@@ -262,8 +271,11 @@ describe("doc get", () => {
     expect(r.out).toBe('OK "Notes" saved to got.md (9 characters)\n');
     expect(read(t, "got.md")).toBe("Old text\n");
     expect(locked).toEqual([true]);
-    await get(t);
-    expect(fetched(t)[document.id]).toBe(stateModule.textHash("Old text\n"));
+    await get(t, "more.md");
+    expect(fetched(t)[join(realpathSync(t.cwd), "more.md")]).toEqual({
+      id: document.id,
+      hash: stateModule.textHash("Old text\n"),
+    });
   });
 
   it("refuses a title that no document has", async () => {
@@ -288,7 +300,7 @@ describe("doc get", () => {
     expect(read(t, "got.md")).toBe("Old text\n");
     expect(existsSync(join(t.cwd, TITLE))).toBe(false);
     expect(existsSync(join(t.cwd, `${TITLE}.md`))).toBe(false);
-    expect((await put(t, "New\n", TITLE)).code).toBe(0);
+    expect((await putBack(t, "New\n", TITLE)).code).toBe(0);
   });
 
   it.each([

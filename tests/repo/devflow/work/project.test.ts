@@ -42,7 +42,7 @@ describe("project create", () => {
 
   it("rejects a kept project when the name is taken by then", async () => {
     const t = rigged();
-    t.fake.fail({ operation: "WorkProjectCreate", kind: "timeout_before", times: 2 });
+    t.fake.fail({ operation: "WorkProjectCreate", kind: "http_500", times: 2 });
     expect((await project(t, "create", "Reef")).out).toMatch(/^OK "Reef" queued/);
     const [harbor] = t.world.projects;
     if (harbor) t.world.projects.push({ ...harbor, id: uid(6, 3), name: "Reef" });
@@ -186,7 +186,7 @@ describe("project milestone", () => {
 
   it("rejects a kept milestone when the title is taken by then", async () => {
     const t = rigged();
-    t.fake.fail({ operation: "WorkMilestoneCreate", kind: "timeout_before", times: 2 });
+    t.fake.fail({ operation: "WorkMilestoneCreate", kind: "http_500", times: 2 });
     expect((await project(t, "milestone", "Harbor", "M3")).out).toMatch(/queued/);
     const [first] = t.world.milestones;
     if (first) t.world.milestones.push({ ...first, id: uid(7, 9), name: "M3" });

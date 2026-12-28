@@ -13,6 +13,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
   mainCheckout,
   readInput,
+  readInputFile,
   writeOutput,
   writeText,
 } from "../../../../scripts/devflow/core/files.ts";
@@ -199,16 +200,44 @@ describe("readInput", () => {
   });
 });
 
+describe("readInputFile", () => {
+  it("gives the text and the real path of the file that was read, also through a link", () => {
+    const root = project();
+    const path = put(join(root, "notes.md"), "text");
+    symlinkSync(path, join(root, "link.md"));
+    expect(readInputFile(at(root), "link.md")).toEqual({ text: "text", file: path });
+    expect(readInput(at(root), "link.md")).toBe("text");
+  });
+});
+
 describe("writeOutput", () => {
-  it("writes and replaces a file in the project and in a temporary folder", () => {
+  it("makes a new file in the project and in a temporary folder, and returns its real path", () => {
     const root = project();
     const ctx = at(root);
     for (const path of [join(root, "doc.md"), join(temp(), "doc.md")]) {
-      writeOutput(ctx, path, "one");
-      writeOutput(ctx, path, "two");
-      expect(readFileSync(path, "utf8")).toBe("two");
-      expect(readdirSync(dirname(path)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+      expect(writeOutput(ctx, path, "one")).toBe(path);
+      expect(readFileSync(path, "utf8")).toBe("one");
     }
+    mkdirSync(join(root, "sub"));
+    symlinkSync(join(root, "sub"), join(root, "way"));
+    expect(writeOutput(ctx, "way/doc.md", "one")).toBe(join(root, "sub/doc.md"));
+  });
+
+  it("refuses a name that is taken, and leaves the file as it is", () => {
+    const root = project();
+    const path = put(join(root, "doc.md"), "keep");
+    expect(refused(() => writeOutput(at(root), "doc.md", "x"))).toBe(
+      "the file is there already; give a new name: doc.md",
+    );
+    expect(readFileSync(path, "utf8")).toBe("keep");
+  });
+
+  it("passes on an error that is not about a taken name", () => {
+    const root = project();
+    mkdirSync(join(root, "locked"), { mode: 0o500 });
+    const error = thrown(() => writeOutput(at(root), "locked/doc.md", "x"));
+    expect(error.message).toContain("EACCES");
+    expect(error.name).not.toBe("Refusal");
   });
 
   it("refuses outside the project and the temporary folders", () => {

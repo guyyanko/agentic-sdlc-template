@@ -1,8 +1,9 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { main } from "../../../../scripts/devflow/cli.ts";
 import * as stateModule from "../../../../scripts/devflow/core/state.ts";
-import { alter, block, comment, issue, read, setup, uid } from "./helpers.ts";
+import { alter, block, comment, issue, KEY, read, setup, uid } from "./helpers.ts";
 
 const DESCRIPTION = "Intro\n\n## Spec\nWhat it does.\n\n## Summary\nShort.\n";
 
@@ -180,6 +181,10 @@ describe("linear show ID SECTION", () => {
   });
 });
 
+/** The path `show ID body` names. */
+const printed = (r: { out: string }) => /^full text: (.+)$/m.exec(r.out)?.[1] as string;
+const BODY_FILE = /^ACME-14-body-[0-9a-f]{8}\.md$/;
+
 describe("linear show ID body", () => {
   it("writes the description, prints the path and remembers what was fetched, under the lock", async () => {
     const s = await described();
@@ -193,12 +198,19 @@ describe("linear show ID body", () => {
     expect(locked).toEqual([true]);
     remember.mockRestore();
     const r = await s.run("linear show ACME-14 body");
-    const path = join(s.cwd, ".build/devflow/ACME-14-body.md");
+    const path = printed(r);
     expect(r.out).toBe(`full text: ${path}\n`);
+    expect(dirname(path)).toBe(join(s.cwd, ".build/devflow"));
+    expect(basename(path)).toMatch(BODY_FILE);
     expect(read(path)).toBe(DESCRIPTION);
     expect(statSync(path).mode & 0o777).toBe(0o600);
-    const fetched = JSON.parse(read(stateFolder(s), "fetched.json")) as Record<string, string>;
-    expect(fetched[issue(s.world, 14).id]).toBe(stateModule.textHash(DESCRIPTION));
+    const fetched = JSON.parse(read(stateFolder(s), "fetched.json")) as {
+      files: Record<string, object>;
+    };
+    expect(fetched.files[realpathSync(path)]).toEqual({
+      id: issue(s.world, 14).id,
+      hash: stateModule.textHash(DESCRIPTION),
+    });
   });
 
   it("does not remember a text that the file could not hold as it is", async () => {
@@ -210,7 +222,7 @@ describe("linear show ID body", () => {
     expect(r.err).toBe(
       "note: a key-like text is [key] in the file, so it cannot replace the description\n",
     );
-    expect(read(s.cwd, ".build/devflow/ACME-14-body.md")).toBe("token [key] here");
+    expect(read(printed(r))).toBe("token [key] here");
     expect(existsSync(join(stateFolder(s), "fetched.json"))).toBe(false);
   });
 
@@ -220,7 +232,29 @@ describe("linear show ID body", () => {
     await s.run("linear show ACME-14 body");
     expect(readdirSync(join(s.cwd, ".build/devflow")).sort()).toEqual([
       ".gitignore",
-      "ACME-14-body.md",
+      expect.stringMatching(BODY_FILE),
     ]);
+  });
+
+  it("names each file with the first 8 characters of a new id, and keeps the older one", async () => {
+    const s = await described();
+    const ids = ["0a1b2c3d-0000-4000-8000-000000000000", "4e5f6a7b-0000-4000-8000-000000000000"];
+    const out: string[] = [];
+    for (const id of ids) {
+      const code = await main(["linear", "show", "ACME-14", "body"], {
+        cwd: s.cwd,
+        env: { HOME: s.home, DEVFLOW_LINEAR_KEY: KEY, DEVFLOW_LINEAR_URL: s.fake.url },
+        out: (line) => out.push(line),
+        err: () => {},
+        newId: () => id,
+      });
+      expect(code).toBe(0);
+    }
+    const folder = join(s.cwd, ".build/devflow");
+    expect(out).toEqual([
+      `full text: ${join(folder, "ACME-14-body-0a1b2c3d.md")}`,
+      `full text: ${join(folder, "ACME-14-body-4e5f6a7b.md")}`,
+    ]);
+    expect(readdirSync(folder)).toHaveLength(3);
   });
 });

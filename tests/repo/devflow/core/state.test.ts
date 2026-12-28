@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   symlinkSync,
 } from "node:fs";
@@ -193,12 +194,90 @@ describe("fetched texts", () => {
     expect(textHash("a\n")).not.toBe(textHash("a"));
   });
 
-  it("remembers one hash for each id", () => {
+  const stored = (dir: string) =>
+    JSON.parse(readFileSync(join(dir, "fetched.json"), "utf8")) as {
+      version: number;
+      files: Record<string, { id: string; hash: string }>;
+    };
+  /** A file that is there, as records of files that are gone are dropped. */
+  const file = (dir: string, name: string) => put(join(dir, name), "x");
+
+  it("remembers one text for each file, under its id only", () => {
     const state = createState(fresh());
-    rememberFetched(state, "one", "a");
-    rememberFetched(state, "two", "b");
-    expect(fetchedHash(state, "one")).toBe(textHash("a"));
-    expect(fetchedHash(state, "two")).toBe(textHash("b"));
-    expect(fetchedHash(state, "three")).toBeNull();
+    const dir = temp();
+    const [one, two] = [file(dir, "one.md"), file(dir, "two.md")];
+    rememberFetched(state, one, "first", "a");
+    rememberFetched(state, two, "first", "b");
+    expect(fetchedHash(state, one, "first")).toBe(textHash("a"));
+    expect(fetchedHash(state, two, "first")).toBe(textHash("b"));
+    expect(fetchedHash(state, one, "second")).toBeNull();
+    expect(fetchedHash(state, file(dir, "three.md"), "first")).toBeNull();
+    rememberFetched(state, one, "second", "c");
+    expect(fetchedHash(state, one, "first")).toBeNull();
+    expect(fetchedHash(state, one, "second")).toBe(textHash("c"));
+  });
+
+  it("drops the records of files that are gone", () => {
+    const folder = fresh();
+    const state = createState(folder);
+    const dir = temp();
+    const [gone, kept, added] = ["gone.md", "kept.md", "added.md"].map((n) => file(dir, n));
+    rememberFetched(state, gone as string, "first", "a");
+    rememberFetched(state, kept as string, "first", "b");
+    rmSync(gone as string);
+    rememberFetched(state, added as string, "first", "c");
+    expect(Object.keys(stored(folder).files)).toEqual([kept, added]);
+  });
+
+  it("moves a renewed record to the newest place", () => {
+    const folder = fresh();
+    const state = createState(folder);
+    const dir = temp();
+    const [one, two] = ["one.md", "two.md"].map((n) => file(dir, n));
+    rememberFetched(state, one as string, "first", "a");
+    rememberFetched(state, two as string, "first", "b");
+    rememberFetched(state, one as string, "first", "c");
+    expect(Object.keys(stored(folder).files)).toEqual([two, one]);
+  });
+
+  it("keeps the 1,000 newest records, a renewed one among them", () => {
+    const folder = fresh();
+    const state = createState(folder);
+    const dir = temp();
+    const names = Array.from({ length: 1000 }, (_, i) => file(dir, `${i}.md`));
+    const files = Object.fromEntries(names.map((n) => [n, { id: "first", hash: "h" }]));
+    state.write("fetched", { version: 2, files });
+    rememberFetched(state, names[0] as string, "first", "renewed");
+    rememberFetched(state, file(dir, "new.md"), "first", "a");
+    const left = Object.keys(stored(folder).files);
+    expect(left).toHaveLength(1000);
+    expect(left.slice(-2)).toEqual([names[0], join(dir, "new.md")]);
+    expect(left).not.toContain(names[1]);
+  });
+
+  it.each([
+    ["the older form", { first: textHash("a") }],
+    ["an array", [1]],
+    ["null", null],
+    ["a number", 7],
+    ["a string", "text"],
+    ["another version", { version: 3, files: { PATH: { id: "first", hash: "h" } } }],
+    ["files that are a number", { version: 2, files: 7 }],
+    ["files that are an array", { version: 2, files: [{ id: "first", hash: "h" }] }],
+    ["files that are null", { version: 2, files: null }],
+    ["a record that is null", { version: 2, files: { PATH: null } }],
+    ["a record with a number for an id", { version: 2, files: { PATH: { id: 1, hash: "h" } } }],
+    ["a record with no hash", { version: 2, files: { PATH: { id: "first" } } }],
+  ])("counts %s as nothing recorded, and replaces it", (_name, content) => {
+    const folder = fresh();
+    const state = createState(folder);
+    const path = file(temp(), "a.md");
+    state.write("fetched", JSON.parse(JSON.stringify(content).replace("PATH", path)));
+    expect(fetchedHash(state, path, "first")).toBeNull();
+    rememberFetched(state, path, "first", "a");
+    expect(stored(folder)).toEqual({
+      version: 2,
+      files: { [path]: { id: "first", hash: textHash("a") } },
+    });
   });
 });

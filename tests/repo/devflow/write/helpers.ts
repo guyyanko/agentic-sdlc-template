@@ -49,6 +49,11 @@ const WRITES = new Set([
   "WriteRelationCreate",
 ]);
 
+/** The limit of a request. Long, so that a busy computer fails no request that should succeed. */
+const LIMIT_MS = "5000";
+/** The limit of a command that is to meet a timeout, so that the test does not wait long for it. */
+const TIMEOUT_FAULT_MS = "1500";
+
 /** Every answer is one line of at most 200 characters. */
 function oneAnswer(run: Run): Run {
   if (run.out !== "") {
@@ -66,11 +71,23 @@ export async function rig(): Promise<Rig> {
   const env = {
     DEVFLOW_LINEAR_KEY: KEY,
     DEVFLOW_ME: `${ADA},${ADA_SECOND}`,
-    DEVFLOW_TIMEOUT_MS: "1500",
+    DEVFLOW_TIMEOUT_MS: LIMIT_MS,
+  };
+  // A timeout fault shortens the limit until the next command has run. A limit that a test chose
+  // itself stays.
+  const fail = fake.fail;
+  fake.fail = (fault) => {
+    if (fault.kind.startsWith("timeout") && env.DEVFLOW_TIMEOUT_MS === LIMIT_MS) {
+      env.DEVFLOW_TIMEOUT_MS = TIMEOUT_FAULT_MS;
+    }
+    fail(fault);
   };
   const stateFile = (name: string) => join(home, ".local/state/devflow/acme-app", `${name}.json`);
-  const run = async (args: string[], on?: FakeLinear) =>
-    oneAnswer(await runCli(main, ["linear", ...args], { fake: on, cwd, home, env }));
+  const run = async (args: string[], on?: FakeLinear) => {
+    const done = await runCli(main, ["linear", ...args], { fake: on, cwd, home, env });
+    if (env.DEVFLOW_TIMEOUT_MS === TIMEOUT_FAULT_MS) env.DEVFLOW_TIMEOUT_MS = LIMIT_MS;
+    return oneAnswer(done);
+  };
 
   return {
     fake,

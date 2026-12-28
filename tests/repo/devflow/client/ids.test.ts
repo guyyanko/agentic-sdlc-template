@@ -33,7 +33,7 @@ function memory(): JsonStore & { texts: Map<string, string>; written: string[] }
 async function setup(world: World = acmeWorld(), store = memory()) {
   const fake = await startFakeLinear(world);
   fakes.push(fake);
-  const client = createClient({ key: KEY, url: fake.url, timeoutMs: 2000, maxWaitSec: 0 });
+  const client = createClient({ key: KEY, url: fake.url, timeoutMs: 5000, maxWaitSec: 0 });
   const ids = createIds(client, store, "ACME");
   /** The operations asked for since the last call. */
   const asked = () => fake.requests.splice(0).map((r) => r.operation);
@@ -61,7 +61,7 @@ describe("remembered names", () => {
     await ids.workspace();
     expect(asked().length).toBeGreaterThan(0);
 
-    const client = createClient({ key: KEY, url: fake.url, timeoutMs: 2000, maxWaitSec: 0 });
+    const client = createClient({ key: KEY, url: fake.url, timeoutMs: 5000, maxWaitSec: 0 });
     const again = createIds(client, store, "ACME");
     expect(await again.team()).toBe(uid(1, 1));
     expect(await again.workspace()).toEqual({ id: uid(0, 1), urlKey: "acme" });
@@ -227,7 +227,7 @@ describe("labels", () => {
 describe("the team and the project statuses", () => {
   it("an unknown team key is refused with close keys", async () => {
     const { fake } = await setup();
-    const client = createClient({ key: KEY, url: fake.url, timeoutMs: 2000, maxWaitSec: 0 });
+    const client = createClient({ key: KEY, url: fake.url, timeoutMs: 5000, maxWaitSec: 0 });
     await expect(createIds(client, memory(), "ACMA").team()).rejects.toThrow(
       'no team with the key "ACMA"; close names: "ACME"',
     );

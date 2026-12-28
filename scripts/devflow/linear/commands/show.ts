@@ -1,5 +1,5 @@
 // `devflow linear show`: one issue in a few lines, one "## Section", or the description in a file.
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import type { Command, Ctx } from "../../core/context.ts";
 import { writeText } from "../../core/files.ts";
 import { answer, clean, printCapped, Refusal, UsageError } from "../../core/output.ts";
@@ -124,7 +124,9 @@ async function section(ctx: Ctx, client: LinearClient, id: string, name: string)
 
 async function body(ctx: Ctx, client: LinearClient, id: string): Promise<void> {
   const issue = await readIssue(client, id);
-  const path = writeText(ctx, `${issue.identifier}-body`, issue.description ?? "");
+  // A new file each time: what is recorded for it is never renewed by another read.
+  const name = `${issue.identifier}-body-${ctx.newId().slice(0, 8)}`;
+  const path = writeText(ctx, name, issue.description ?? "");
   // A file that differs from the text must not pass the "unchanged" check of a later write,
   // or "[key]" would replace what the description really holds.
   if (readFileSync(path, "utf8") !== (issue.description ?? "")) {
@@ -132,7 +134,7 @@ async function body(ctx: Ctx, client: LinearClient, id: string): Promise<void> {
   } else {
     // Two commands at once would otherwise lose one of the two entries.
     await ctx.state.lock("fetched", async () => {
-      rememberFetched(ctx.state, issue.id, issue.description);
+      rememberFetched(ctx.state, realpathSync.native(path), issue.id, issue.description);
     });
   }
   ctx.out(`full text: ${path}`);
@@ -154,7 +156,7 @@ export const command: Command = {
   needsConfig: true,
   live: true,
   usage: `  show ID [SECTION|body]        one issue, one "## Section", or the description in a file
-  body writes the description to a file and prints its path.
+  body writes the description to a new file each time and prints its path.
   example: devflow linear show ACME-14 Plan`,
   run,
 };

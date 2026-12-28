@@ -1,7 +1,7 @@
 // One or more examples of every command the help text names, and a rig that runs them against the
 // fake. limits.test.ts and key-sweep.test.ts both work from this list.
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { HELP, LINEAR_HELP, main } from "../../../../scripts/devflow/cli.ts";
 import {
   ACME_CONFIG,
@@ -58,13 +58,13 @@ export const EXAMPLES: Example[] = [
     ["ACME-14", "state=In Progress", "+web", "-db", "assignee=me", "section=design.md"],
     "write",
   ),
-  linear("set", ["ACME-14", "body=big.md"], "write", [["show", "ACME-14", "body"]]),
+  linear("set", ["ACME-14", "body={saved}"], "write", [["show", "ACME-14", "body"]]),
   linear("set", ["ACME-14", "state=In Review", "blocked-by=ACME-3"], "write"),
   linear("comment", ["ACME-14", "big.md"], "write"),
   linear("doc", ["get", "ACME-14", "Notes", "got.md"], "write"),
   linear("doc", ["get", "Harbor", "Plan", "got.md"], "write"),
   linear("doc", ["put", "ACME-14", "Fresh", "notes.md"], "write"),
-  linear("doc", ["put", "Harbor", "Plan", "big.md"], "write", [
+  linear("doc", ["put", "Harbor", "Plan", "{saved}"], "write", [
     ["doc", "get", "Harbor", "Plan", "got.md"],
   ]),
   linear("project", ["create", "Pier", "--body", "notes.md"], "write"),
@@ -89,6 +89,21 @@ export function commandNames(help = HELP, linearHelp = LINEAR_HELP): string[] {
 
 /** A command another task has not built yet says so, and only then is it left out. */
 export const notBuilt = (run: { out: string }) => run.out === "FAILED not built yet\n";
+
+/**
+ * `{saved}` in an argument is the file that a command run before saved a text to. It is changed
+ * here, as an agent would change it, and that same file is sent.
+ */
+export function withSaved(cwd: string, args: string[], before: { out: string }[]): string[] {
+  if (!args.some((a) => a.includes("{saved}"))) return args;
+  const file = before
+    .flatMap((r) => /^full text: (.+)$|^OK .+ saved to (.+) \(\d+ characters\)$/m.exec(r.out) ?? [])
+    .filter((found) => found !== undefined)
+    .at(-1);
+  if (file === undefined) throw new Error("no command before saved a file");
+  writeFileSync(resolve(cwd, file), BIG.replace("## Plan", "## Spec"));
+  return args.map((a) => a.replace("{saved}", file));
+}
 
 export const BIG = `## Plan\n\n${"A line of made-up words in a long description.\n".repeat(2200)}`;
 

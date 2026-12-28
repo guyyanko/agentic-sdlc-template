@@ -15,6 +15,7 @@ import {
   notBuilt,
   rig,
   type World,
+  withSaved,
 } from "./examples.ts";
 
 afterAll(cleanup);
@@ -86,18 +87,22 @@ async function once(example: Example, fault?: Fault): Promise<Outcome> {
     return done;
   };
   try {
+    const before = [];
     for (const args of example.before ?? []) {
       const set = await run(args);
       if (notBuilt(set)) return { skipped: true, printed, operations: [] };
       // Without its preparation the command is refused early and the fault is never met.
       expect(set.code, `${set.out}${set.err}`).toBe(0);
+      before.push(set);
     }
+    const args = withSaved(r.cwd, example.args, before);
     const from = r.fake.requests.length;
     if (fault) {
       r.fake.fail(fault);
-      r.env.DEVFLOW_TIMEOUT_MS = "250";
+      // Short only when the fault is one that is waited for; the other requests should succeed.
+      if (fault.kind.startsWith("timeout")) r.env.DEVFLOW_TIMEOUT_MS = "1000";
     }
-    const first = await run(example.args);
+    const first = await run(args);
     const operations = r.fake.requests.slice(from).map((q) => q.operation);
     if (notBuilt(first)) return { skipped: true, printed, operations };
     if (!fault) expect(first.code, `${first.out}${first.err}`).toBe(0);

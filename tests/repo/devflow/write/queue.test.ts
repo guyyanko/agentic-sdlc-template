@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createState, textHash } from "../../../../scripts/devflow/core/state.ts";
 import { LinearError } from "../../../../scripts/devflow/linear/client.ts";
@@ -182,16 +182,25 @@ describe("with Linear away", () => {
     "sends a waiting %s= and records it as read only for body=",
     async (field, _r, text, counts) => {
       await warm();
-      if (field === "body") await t.run("show", "ACME-14", "body");
-      const before = t.state<Record<string, string>>("fetched")[t.issue(14).id];
-      t.file("plan.md", text);
+      let file = "plan.md";
+      if (field === "body") {
+        const shown = await t.run("show", "ACME-14", "body");
+        file = /^full text: (.+)$/m.exec(shown.out)?.[1] as string;
+      }
+      writeFileSync(resolve(t.cwd, file), text);
+      // Records are kept under the real path of a file.
+      const real = realpathSync(resolve(t.cwd, file));
+      const recorded = () =>
+        t.state<{ files?: Record<string, { hash: string }> }>("fetched").files?.[real]?.hash;
+      const before = recorded();
       t.fake.fail({ operation: "WriteIssueUpdate", kind: "http_500", times: 2 });
-      expect((await t.run("set", "ACME-14", `${field}=plan.md`)).out).toContain(QUEUED);
+      expect((await t.run("set", "ACME-14", `${field}=${file}`)).out).toContain(QUEUED);
+      // Only a text that replaces the description names the file it came from.
+      const [waiting] = t.state<{ base: { file?: string } }[]>("queue");
+      expect(waiting?.base.file).toBe(counts ? real : undefined);
       await t.run(...FLUSH);
       expect(t.issue(14).description).toBe(text);
-      expect(t.state<Record<string, string>>("fetched")[t.issue(14).id]).toBe(
-        counts ? textHash(text) : before,
-      );
+      expect(recorded()).toBe(counts ? textHash(text) : before);
     },
   );
 
@@ -246,24 +255,25 @@ describe("an answer that never comes", () => {
     "leaves exactly one issue, one comment, one blocker and one update after %s",
     async (kind) => {
       await warm();
-      for (const operation of [
-        "WriteIssueCreate",
-        "WriteRelationCreate",
-        "WriteCommentCreate",
-        "WriteIssueUpdate",
-      ]) {
-        t.fake.fail({ operation, kind });
-      }
+      // Each fault is set just before the command that meets it: the rig shortens the time limit
+      // for that one command only.
+      const fail = (...operations: string[]) => {
+        for (const operation of operations) t.fake.fail({ operation, kind });
+      };
+      fail("WriteIssueCreate", "WriteRelationCreate");
       const created = await t.run(...NEW, "--blocked-by", "ACME-3");
       expect(created.out).toBe('OK ACME-22 created "Queued work"\n');
+      fail("WriteCommentCreate");
       expect((await t.run("comment", "ACME-22", "note.md")).out).toMatch(/commented/);
+      fail("WriteIssueUpdate");
       expect((await t.run("set", "ACME-22", "+web")).out).toBe("OK ACME-22 +web\n");
       expect(made()).toHaveLength(1);
       expect(t.world.comments).toHaveLength(1);
       expect(t.world.relations).toHaveLength(2);
       expect(queue()).toEqual([]);
     },
-    15_000,
+    // Four time limits are waited out, one after the other.
+    20_000,
   );
 
   it.each([
@@ -509,7 +519,8 @@ describe("processes", () => {
     expect(both[1]?.err).toBe("");
     expect(t.writes()).toHaveLength(3);
     expect(t.world.comments.map((c) => c.issueId)).toEqual([uid(8, 14), uid(8, 13)]);
-  });
+    // The first write is held on the wire for a whole time limit, in a process of its own.
+  }, 10_000);
 
   it("send a write that was stored and never sent", async () => {
     await warm();

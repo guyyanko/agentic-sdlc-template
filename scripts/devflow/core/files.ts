@@ -18,7 +18,7 @@ import { CONFIG_FILE, isInside, realTarget } from "./config.ts";
 import type { Ctx } from "./context.ts";
 import { keyFiles, knownKeys } from "./key.ts";
 import { hasKeyShape, Refusal, redact } from "./output.ts";
-import { replaceFile } from "./state.ts";
+import { replaceFile, writeNew } from "./state.ts";
 
 const SLUG_MAX = 60;
 
@@ -91,6 +91,11 @@ const isDotEnv = (name: string) => name === ".env" || name.startsWith(".env.");
 
 /** The text of a file, for a write to Linear. */
 export function readInput(ctx: Ctx, path: string): string {
+  return readInputFile(ctx, path).text;
+}
+
+/** The same, with the real path of the very file that was checked and read. */
+export function readInputFile(ctx: Ctx, path: string): { text: string; file: string } {
   const refuse = (why: string) => new Refusal(`${why}: ${path}`);
   const full = resolve(ctx.cwd, path);
   const target = real(full);
@@ -142,7 +147,7 @@ export function readInput(ctx: Ctx, path: string): string {
   if (hasKeyShape(text) || knownKeys(ctx.env, ctx.cwd).some((key) => text.includes(key))) {
     throw refuse("the text holds a Linear key");
   }
-  return text;
+  return { text, file: target };
 }
 
 /** Text on its way to a file, without the key. */
@@ -151,8 +156,11 @@ const withoutKeys = (ctx: Ctx, text: string) =>
 
 const PROTECTED = new Set([".git", ".claude", ".githooks", ".github"]);
 
-/** Write text a caller asked for to the file the caller named. */
-export function writeOutput(ctx: Ctx, path: string, text: string): void {
+/**
+ * Write text a caller asked for to a new file of the name the caller gave. Returns the file's
+ * real path.
+ */
+export function writeOutput(ctx: Ctx, path: string, text: string): string {
   const refuse = (why: string) => new Refusal(`${why}: ${path}`);
   const full = resolve(ctx.cwd, path);
   const folder = real(dirname(full));
@@ -186,7 +194,14 @@ export function writeOutput(ctx: Ctx, path: string, text: string): void {
   // Whatever it is called, a file that is the settings file is not written.
   if (stat && isSameFile(join(folder, CONFIG_FILE), stat))
     throw refuse("devflow never writes there");
-  replaceFile(target, withoutKeys(ctx, text), 0o644);
+  // One step that fails when the name is taken: of two commands at once, one is refused.
+  try {
+    writeNew(target, withoutKeys(ctx, text), 0o644);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    throw refuse("the file is there already; give a new name");
+  }
+  return realpathSync.native(target);
 }
 
 /** Keep a long text in a file under folders.out. Returns the file's path. */

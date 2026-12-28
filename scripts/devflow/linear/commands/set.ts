@@ -1,5 +1,5 @@
 import type { Command, Ctx } from "../../core/context.ts";
-import { readInput } from "../../core/files.ts";
+import { readInput, readInputFile } from "../../core/files.ts";
 import { knownKeys } from "../../core/key.ts";
 import { clean, Failure, hasKeyShape, ok, Refusal, UsageError } from "../../core/output.ts";
 import { fetchedHash, textHash } from "../../core/state.ts";
@@ -67,23 +67,25 @@ function parse(args: string[]) {
 function describe(
   ctx: Ctx,
   issue: LiveIssue,
-  body: string | undefined,
+  body: { text: string; file: string } | undefined,
   section: string | undefined,
 ): { input: { description?: string }; base?: Change["base"]; appended?: true } {
   if (body === undefined && section === undefined) return { input: {} };
   const hash = textHash(issue.description);
   if (body !== undefined) {
-    const known = fetchedHash(ctx.state, issue.id);
+    const known = fetchedHash(ctx.state, body.file, issue.id);
     if (known === null) {
-      throw new Refusal(`run "show ${issue.identifier} body" first, then change that text`);
+      throw new Refusal(
+        `run "show ${issue.identifier} body" first, then change and send the file it names`,
+      );
     }
     if (known !== hash) {
       throw new Refusal(
-        `the description changed in Linear; run "show ${issue.identifier} body" again`,
+        `the description changed in Linear since this file was fetched; run "show ${issue.identifier} body" again and redo your change in the new file`,
       );
     }
   }
-  const description = body ?? appendSection(issue.description ?? "", section as string);
+  const description = body?.text ?? appendSection(issue.description ?? "", section as string);
   // A section carries the text from Linear with it, which readInput never saw. A key in it would
   // be kept in the queue, or be masked there and then sent in place of the text.
   const keys = knownKeys(ctx.env, ctx.cwd);
@@ -94,7 +96,7 @@ function describe(
   }
   return {
     input: { description },
-    base: { kind: "description", id: issue.id, hash },
+    base: { kind: "description", id: issue.id, hash, ...(body ? { file: body.file } : {}) },
     ...(body === undefined ? { appended: true as const } : {}),
   };
 }
@@ -105,14 +107,14 @@ export const command: Command = {
   usage: `  set ID [state="..."] [+label] [-label] [blocked-by=ID] [assignee=me|none]
       [body=FILE | section=FILE]
   state: a word of devflow.config.json or the name in Linear; labels: names in Linear
-  body=FILE replaces the description (run "show ID body" first)
+  body=FILE replaces the description: FILE is the one "show ID body" wrote
   section=FILE adds a "## Name" section at its end
   Example: set ACME-14 state="In Progress" +web -db assignee=me section=plan.md`,
   async run(ctx, args) {
     const asked = parse(args);
     const { ref, blocker, assignee } = asked;
     if (blocker === ref) throw new Refusal("an issue cannot block itself");
-    const body = asked.body === undefined ? undefined : readInput(ctx, asked.body);
+    const body = asked.body === undefined ? undefined : readInputFile(ctx, asked.body);
     const section = asked.section === undefined ? undefined : readInput(ctx, asked.section);
     const { states } = ctx.config.linear;
     const stateName =

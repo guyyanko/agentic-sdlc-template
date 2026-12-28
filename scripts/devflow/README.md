@@ -51,13 +51,18 @@ Text that is sent to Linear always comes from a file.
 | New issue | `linear new "Add a login page" --type task --kind feat` |
 | Change an issue | `linear set ACME-14 state="In Review" -db` |
 | Comment | `linear comment ACME-14 notes.md` |
-| Fetch a document, then store it | `linear doc get Harbor "Plan" plan.md` / `linear doc put Harbor "Plan" plan.md` |
+| Fetch a document into a new file, then store that file | `linear doc get Harbor "Plan" plan.md` / `linear doc put Harbor "Plan" plan.md` |
 | New project | `linear project create "Pier" --body pier.md` |
 | Project status update | `linear project update "Harbor" status.md --health atRisk` |
 | Milestones: list, add | `linear project milestones "Harbor"` / `linear project milestone "Harbor" "M3"` |
 | Finish a project | `linear project complete "Harbor"` |
 | Create the missing labels | `linear setup --check`, then `linear setup` |
 | Copy devflow into a project | `install ../acme-app` |
+
+To replace a description or a document, change the file that `show ID body` or `doc get` saved,
+and send that same file. A copy, or a text that changed in Linear since, is refused: fetch it
+again into a new file and redo your change there. Use one file per agent: devflow cannot tell two
+agents apart that send the same file.
 
 `setup` only adds labels. It never renames or removes. Missing states and label groups are made by
 hand in Linear, and a retired label is restored there. `--check` makes nothing, but like every
@@ -88,7 +93,7 @@ why. Read it, then make the change again by hand or let it go.
 ## Limits
 
 - Linear cannot write "only if unchanged". devflow looks just before it writes, so a change made
-  by someone else in that moment can still be lost.
+  in that moment can still be lost, and so can one by another agent that sends the same file.
 - Not confirmed by Linear's documents: whether a comment or a blocker changes an issue's "updated"
   time (assumed not); what a key with limited rights may do with projects, documents and labels,
   and whose name its changes carry; whether the manual order of issues is the order you see on a

@@ -1,9 +1,8 @@
 // `devflow linear doc`: fetch a document into a file, and store a file as a document without
 // writing over a change that somebody else made.
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import type { Command, Ctx } from "../../core/context.ts";
-import { readInput, writeOutput } from "../../core/files.ts";
+import { readInputFile, writeOutput } from "../../core/files.ts";
 import { knownKeys } from "../../core/key.ts";
 import { clean, hasKeyShape, ok, Refusal, UsageError } from "../../core/output.ts";
 import { fetchedHash, rememberFetched, textHash } from "../../core/state.ts";
@@ -62,13 +61,15 @@ async function get(ctx: Ctx, where: string, title: string, file: string): Promis
     throw new Refusal(`no document "${clean(title, 60)}" on ${clean(where, 40)}`);
   }
   const content = document.content ?? "";
-  writeOutput(ctx, file, content);
+  const saved = writeOutput(ctx, file, content);
   // A file that differs from the text must not pass the "unchanged" check of a later put,
   // or "[key]" would replace what the document really holds.
-  if (readFileSync(resolve(ctx.cwd, file), "utf8") !== content) {
+  if (readFileSync(saved, "utf8") !== content) {
     ctx.err("note: a key-like text is [key] in the file, so it cannot replace the document");
   } else {
-    await ctx.state.lock("fetched", async () => rememberFetched(ctx.state, document.id, content));
+    await ctx.state.lock("fetched", async () =>
+      rememberFetched(ctx.state, saved, document.id, content),
+    );
   }
   const count = Array.from(content).length;
   ok(ctx, `"${clean(title, 60)}"`, `saved to ${clean(file, 90)} (${count} characters)`);
@@ -76,7 +77,7 @@ async function get(ctx: Ctx, where: string, title: string, file: string): Promis
 
 async function put(ctx: Ctx, where: string, title: string, file: string): Promise<void> {
   checkName(ctx, "title", title);
-  const content = readInput(ctx, file);
+  const { text: content, file: source } = readInputFile(ctx, file);
   const { client, ids } = connect(ctx);
   const { parent, document } = await beforeWrite(async () => {
     const parent = await parentOf(client, ids, where);
@@ -95,19 +96,21 @@ async function put(ctx: Ctx, where: string, title: string, file: string): Promis
     if (hasKeyShape(live) || knownKeys(ctx.env, ctx.cwd).some((key) => live.includes(key))) {
       throw new Refusal(`${ref} holds a Linear key or text like one; remove it in Linear`);
     }
-    const known = fetchedHash(ctx.state, document.id);
+    const known = fetchedHash(ctx.state, source, document.id);
     if (known === null) {
       throw new Refusal(
-        `${ref} was never fetched here; run "doc get" first, then change that text`,
+        `${ref} was not fetched into this file; run "doc get" into a new file, then change and put that file`,
       );
     }
     if (known !== textHash(document.content)) {
-      throw new Refusal(`${ref} changed in Linear; run "doc get" again`);
+      throw new Refusal(
+        `${ref} changed in Linear since this file was fetched; run "doc get" into a new file and redo your change there`,
+      );
     }
     id = document.id;
     hash = known;
   }
-  const base = { kind: "document" as const, id, hash };
+  const base = { kind: "document" as const, id, hash, file: source };
   const sent = await sendWrite(
     ctx,
     client,
@@ -132,7 +135,8 @@ export const command: Command = {
   needsConfig: true,
   live: true,
   usage: `  doc get|put PROJECT|ID "TITLE" FILE
-  get saves the document to FILE; put creates it, or replaces it (run get first)
+  get saves the document to FILE, which must be a new file
+  put creates the document, or replaces it: only from the file that get saved
   PROJECT: its exact name; ID: an issue id such as ACME-12, or an issue UUID
   Example: doc get Harbor "Release notes" notes.md`,
   async run(ctx, args) {

@@ -1,6 +1,9 @@
+import { realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createState, rememberFetched, textHash } from "../../../../scripts/devflow/core/state.ts";
+import type { Ctx } from "../../../../scripts/devflow/core/context.ts";
+import { createState, textHash } from "../../../../scripts/devflow/core/state.ts";
+import { recordText } from "../../../../scripts/devflow/linear/write.ts";
 import { cleanup, uid } from "../fake/index.ts";
 import { ADA, ADA_SECOND, GRACE, KEY, type Rig, rig, SHAPED } from "./helpers.ts";
 
@@ -13,24 +16,26 @@ afterEach(async () => {
   cleanup();
 });
 
-/** What `show ID body` records. */
-const read = (number: number) =>
-  rememberFetched(
-    createState(dirname(t.stateFile("fetched"))),
-    t.issue(number).id,
-    t.issue(number).description,
-  );
+/** Runs `show ID body` and returns the file it names. */
+async function show(number: number): Promise<string> {
+  const run = await t.run("show", `ACME-${number}`, "body");
+  expect(run.code, `${run.out}${run.err}`).toBe(0);
+  return /^full text: (.+)$/m.exec(run.out)?.[1] as string;
+}
+/** What is recorded for a file. */
+const recorded = (file: string) =>
+  t.state<{ files?: Record<string, { hash: string }> }>("fetched").files?.[file]?.hash;
 const updates = () =>
   t.fake.requests.filter((r) => r.operation === "WriteIssueUpdate").map((r) => r.variables);
 const label = (name: string) => t.world.labels.find((l) => l.name === name)?.id as string;
 
 describe("set", () => {
   it("sends state, labels, assignee and description in one update, with no labelIds", async () => {
-    t.file("body.md", "New text\n");
-    read(14);
+    const file = await show(14);
+    writeFileSync(file, "New text\n");
     const run = await t.run(
       ...["set", "ACME-14", "state=inProgress", "+web", "-work-package", "assignee=me"],
-      "body=body.md",
+      `body=${file}`,
     );
     expect(run.out).toBe(
       "OK ACME-14 state In Progress, +web, -work-package, assignee me, description replaced\n",
@@ -152,27 +157,30 @@ describe("set", () => {
     expect(updates()).toHaveLength(1);
   });
 
-  it("replaces a description only after it was read, and then once more", async () => {
+  it("replaces a description only from the file it was read into, and then once more", async () => {
     t.issue(14).description = "Old";
     t.file("a.md", "First");
-    t.file("b.md", "Second");
     const early = await t.run("set", "ACME-14", "body=a.md");
-    expect(early.out).toBe('REFUSED run "show ACME-14 body" first, then change that text\n');
-    read(14);
-    expect((await t.run("set", "ACME-14", "body=a.md")).code).toBe(0);
-    expect(t.state<Record<string, string>>("fetched")[t.issue(14).id]).toBe(textHash("First"));
-    expect((await t.run("set", "ACME-14", "body=b.md")).code).toBe(0);
+    expect(early.out).toBe(
+      'REFUSED run "show ACME-14 body" first, then change and send the file it names\n',
+    );
+    const file = await show(14);
+    writeFileSync(file, "First");
+    expect((await t.run("set", "ACME-14", `body=${file}`)).code).toBe(0);
+    expect(recorded(file)).toBe(textHash("First"));
+    writeFileSync(file, "Second");
+    expect((await t.run("set", "ACME-14", `body=${file}`)).code).toBe(0);
     expect(t.issue(14).description).toBe("Second");
   });
 
   it("refuses to replace a description that was changed in Linear", async () => {
-    read(14);
+    const file = await show(14);
     t.issue(14).description = "Changed by hand";
-    t.file("a.md", "Mine");
+    writeFileSync(file, "Mine");
     for (const extra of [[], ["assignee=me"]]) {
-      const run = await t.run("set", "ACME-14", "body=a.md", ...extra);
+      const run = await t.run("set", "ACME-14", `body=${file}`, ...extra);
       expect(run.out).toBe(
-        'REFUSED the description changed in Linear; run "show ACME-14 body" again\n',
+        'REFUSED the description changed in Linear since this file was fetched; run "show ACME-14 body" again and redo your change in the new file\n',
       );
     }
     expect(t.issue(14).description).toBe("Changed by hand");
@@ -180,7 +188,7 @@ describe("set", () => {
   });
 
   it("adds a section after a text that was changed in Linear, and keeps that text", async () => {
-    read(14);
+    await show(14);
     t.issue(14).description = "Changed by hand";
     t.file("plan.md", "## Plan\nSteps\n");
     const run = await t.run("set", "ACME-14", "section=plan.md");
@@ -192,21 +200,36 @@ describe("set", () => {
     "does not count a text as read after adding a section (%j), so an old body is refused",
     async (extra) => {
       t.issue(14).description = "v1";
-      // The real command, as an agent reads the text before changing it.
-      expect((await t.run("show", "ACME-14", "body")).code).toBe(0);
-      const fetched = t.state<Record<string, string>>("fetched")[t.issue(14).id];
+      const file = await show(14);
+      const before = recorded(file);
       t.issue(14).description = "v1, edited by grace";
       t.file("plan.md", "## Plan\nSteps\n");
       expect((await t.run("set", "ACME-14", "section=plan.md", ...extra)).code).toBe(0);
-      expect(t.state<Record<string, string>>("fetched")[t.issue(14).id]).toBe(fetched);
-      t.file("old.md", "v1, edited by ada");
-      const run = await t.run("set", "ACME-14", "body=old.md");
-      expect(run.out).toBe(
-        'REFUSED the description changed in Linear; run "show ACME-14 body" again\n',
+      // Nothing was read into the section's own file, so it cannot replace the description.
+      expect(recorded(realpathSync(join(t.cwd, "plan.md")))).toBeUndefined();
+      expect((await t.run("set", "ACME-14", "body=plan.md", ...extra)).out).toBe(
+        'REFUSED run "show ACME-14 body" first, then change and send the file it names\n',
       );
+      expect(before).toBe(textHash("v1"));
+      expect(recorded(file)).toBe(before);
+      writeFileSync(file, "v1, edited by ada");
+      const run = await t.run("set", "ACME-14", `body=${file}`);
+      expect(run.out).toMatch(/^REFUSED the description changed in Linear since this file was/);
       expect(t.issue(14).description).toBe("v1, edited by grace\n\n## Plan\nSteps\n");
     },
   );
+
+  it("records nothing for an added section, even one that names a file", async () => {
+    const file = realpathSync(join(t.cwd, t.file("plan.md", "## Plan\nSteps\n")));
+    const ctx = { state: createState(dirname(t.stateFile("fetched"))), err: () => {} };
+    const base = { kind: "description" as const, id: t.issue(14).id, hash: textHash("v1"), file };
+    const returned = { description: "v2" };
+    await recordText(ctx as unknown as Ctx, { base, appended: true }, returned);
+    expect(recorded(file)).toBeUndefined();
+    // The same without the mark is recorded, so the check above can fail.
+    await recordText(ctx as unknown as Ctx, { base }, returned);
+    expect(recorded(file)).toBe(textHash("v2"));
+  });
 
   it.each([
     ["the key in use", KEY],

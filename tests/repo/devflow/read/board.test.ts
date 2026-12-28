@@ -91,6 +91,18 @@ describe("linear board", () => {
     expect(r.out).not.toContain("QQ");
   });
 
+  it("keeps no part of a key with a hidden character in it that lies across the cut", async () => {
+    const s = await setup();
+    // Joined here so that no scanner takes it for a real key.
+    const key = ["lin", "api", "Q".repeat(40)].join("_");
+    const split = `${key.slice(0, 12)}\u200b${key.slice(12)}`;
+    for (let n = 60; n < 140; n += 3) add(s.world, 100 + n, { title: `${"n".repeat(n)} ${split}` });
+    const r = await s.run("linear board");
+    expect(r.out).toContain("nnnnn ");
+    expect(r.out).not.toContain("lin_api_");
+    expect(r.out).not.toContain("QQ");
+  });
+
   it("stops at limits.listItems and counts the rest", async () => {
     const s = await setup({ config: { ...ACME_CONFIG, limits: { listItems: 3 } } });
     const r = await s.run("linear board");

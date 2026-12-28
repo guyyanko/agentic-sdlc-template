@@ -42,7 +42,7 @@ async function rig(o: Options = {}) {
     },
   };
   const { cwd, home } = makeProject({ config });
-  const env = { DEVFLOW_LINEAR_KEY: "test-key-not-real", DEVFLOW_TIMEOUT_MS: "700" };
+  const env = { DEVFLOW_LINEAR_KEY: "test-key-not-real", DEVFLOW_TIMEOUT_MS: "5000" };
   const run = (...args: string[]) =>
     runCli(main, ["linear", "setup", ...args], { fake, cwd, home, env });
   const sent = (operation: string) => fake.requests.filter((r) => r.operation === operation);
@@ -51,6 +51,8 @@ async function rig(o: Options = {}) {
     fake,
     cwd,
     home,
+    /** A test may change these before a run. */
+    env,
     run,
     sent,
     creates: () => sent("SetupLabelCreate"),
@@ -363,6 +365,7 @@ describe("setup after a bad answer", () => {
     "reads the labels again after %s and does not make the label twice",
     async (kind) => {
       const r = await two();
+      if (kind === "timeout_after") r.env.DEVFLOW_TIMEOUT_MS = "1500";
       r.fake.fail({ operation: "SetupLabelCreate", kind });
       expect((await r.run()).out).toBe("OK setup created 2 labels\n");
       expect([named(r, "large"), named(r, "db")]).toEqual([1, 1]);
@@ -381,6 +384,7 @@ describe("setup after a bad answer", () => {
     "counts a label that %s left unmade, and goes on with the next",
     async (kind) => {
       const r = await two();
+      if (kind === "timeout_before") r.env.DEVFLOW_TIMEOUT_MS = "1500";
       r.fake.fail({ operation: "SetupLabelCreate", kind });
       const run = await r.run();
       expect(run.out).toMatch(/^FAILED setup: created 1 label, 1 not created: /);

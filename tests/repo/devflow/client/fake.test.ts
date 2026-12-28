@@ -23,10 +23,11 @@ afterEach(async () => {
   cleanup();
 });
 
-async function start(world: World = acmeWorld()) {
+/** The client's limit is long: only a test about a timeout gives a shorter one. */
+async function start(world: World = acmeWorld(), timeoutMs = 5000) {
   const fake = await startFakeLinear(world);
   fakes.push(fake);
-  const client = createClient({ key: KEY, url: fake.url, timeoutMs: 300, maxWaitSec: 0 });
+  const client = createClient({ key: KEY, url: fake.url, timeoutMs, maxWaitSec: 0 });
   return { fake, world, client };
 }
 
@@ -154,7 +155,7 @@ describe("runCli", () => {
     expect(seen[0]?.DEVFLOW_LINEAR_URL).toBe(fake.url);
     const closed = seen[1]?.DEVFLOW_LINEAR_URL as string;
     expect(closed).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/graphql$/);
-    const nobody = createClient({ key: KEY, url: closed, timeoutMs: 1000, maxWaitSec: 0 });
+    const nobody = createClient({ key: KEY, url: closed, timeoutMs: 5000, maxWaitSec: 0 });
     await expect(nobody.query("query A { viewer { id } }")).rejects.toMatchObject({
       kind: "unreachable",
     });
@@ -650,7 +651,7 @@ describe("the fake's writes", () => {
 
   it("refuse a key sent as a bearer token", async () => {
     const { fake } = await start();
-    const bearer = createClient({ key: "Bearer", url: fake.url, timeoutMs: 1000, maxWaitSec: 0 });
+    const bearer = createClient({ key: "Bearer", url: fake.url, timeoutMs: 5000, maxWaitSec: 0 });
     await expect(bearer.query("query A { viewer { id } }")).resolves.toBeDefined();
     const answer = await fetch(fake.url, {
       method: "POST",
@@ -675,7 +676,9 @@ describe("the fake's faults", () => {
     ["forbidden", "forbidden", 0],
     ["redirect", "uncertain", 0],
   ] as const)("%s ends as %s with %i issue written", async (kind, error, count) => {
-    const { client, fake, world } = await start();
+    // Long enough for the fake to have written before the client gives up.
+    const limit = kind.startsWith("timeout") ? 1000 : undefined;
+    const { client, fake, world } = await start(undefined, limit);
     fake.fail({ kind });
     const failed = await client.mutate(CREATE, input()).catch((e: unknown) => e);
     expect(failed).toBeInstanceOf(LinearError);

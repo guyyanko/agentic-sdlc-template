@@ -1,7 +1,7 @@
 // Every change to Linear: one way to send it, and one small entry per operation that says how to
 // send it, how to tell whether it arrived, and what text to remember afterwards.
 import type { Ctx } from "../core/context.ts";
-import { clean, Failure, Refusal, UsageError } from "../core/output.ts";
+import { answer, clean, Failure, Refusal, UsageError } from "../core/output.ts";
 import { rememberFetched, textHash } from "../core/state.ts";
 import { allPages, createClient, type LinearClient, LinearError } from "./client.ts";
 import * as work from "./gql/work.ts";
@@ -33,7 +33,8 @@ export type Write = {
   id?: string;
   /** The id a create chooses, so that it can be found again. */
   clientId?: string;
-  base?: { kind: "description" | "document"; id: string; hash: string };
+  /** What the text was made from. `file` is the one it was sent from, after a read into it. */
+  base?: { kind: "description" | "document"; id: string; hash: string; file?: string };
 };
 /**
  * A write as `sendWrite` takes it. `appended` marks a text added after one the caller has not
@@ -290,7 +291,9 @@ const documentUpdate: Operation = {
     if (textHash(document.content) === w.base?.hash) return null;
     const ours = String(w.input.content).trim();
     if ((document.content ?? "").trim() === ours) return maybeWritten ? document : null;
-    throw new Refusal(`the document changed in Linear; run "doc get" again`);
+    throw new Refusal(
+      'the document changed in Linear since this file was fetched; run "doc get" into a new file and redo your change there',
+    );
   },
   async prepare(client, w) {
     const vars = { id: w.id, input: w.input };
@@ -384,8 +387,12 @@ const OPERATIONS: Record<WriteOp, Operation> = {
       if (textHash(remote.description) === w.base.hash) return null;
       const ours = String(w.input.description).trim();
       if ((remote.description ?? "").trim() === ours) return maybeWritten ? remote : null;
+      const again = `run "show ${remote.identifier} body" again`;
+      // A section was not sent from a fetched file, so there is no change to redo in one.
       throw new Refusal(
-        `the description changed in Linear; run "show ${remote.identifier} body" again`,
+        (w as Change).appended
+          ? `the description changed in Linear; ${again}`
+          : `the description changed in Linear since this file was fetched; ${again} and redo your change in the new file`,
       );
     },
     async prepare(client, w) {
@@ -484,19 +491,30 @@ export async function deliver(client: LinearClient, w: Entry): Promise<Delivery>
 }
 
 /**
- * After a text was replaced: what Linear holds now is what the caller has read. Not after a text
- * was added to one, which the caller may never have seen.
+ * After a text was replaced: what Linear holds now is what the file it was sent from stands for.
+ * Not after a text was added to one, which the caller may never have seen. The write is done by
+ * now, so nothing here may make it fail.
  */
 export async function recordText(
   ctx: Ctx,
   w: { base?: Write["base"]; appended?: true },
   returned: unknown,
 ): Promise<void> {
-  const base = w.base;
-  if (base === undefined || w.appended) return;
-  const text = (returned as { description?: string | null; content?: string | null }) ?? {};
-  const value = base.kind === "description" ? text.description : text.content;
-  await ctx.state.lock("fetched", async () => rememberFetched(ctx.state, base.id, value ?? null));
+  const { base } = w;
+  const file = base?.file;
+  if (base === undefined || file === undefined || w.appended) return;
+  try {
+    const text = returned as { description?: unknown; content?: unknown };
+    const value = base.kind === "description" ? text.description : text.content;
+    // None came back, so nothing is known about what Linear holds.
+    if (typeof value !== "string") return;
+    await ctx.state.lock("fetched", async () => rememberFetched(ctx.state, file, base.id, value));
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    ctx.err(
+      answer(`note: stored, but not recorded; fetch into a new file before you change it: ${why}`),
+    );
+  }
 }
 
 /**
