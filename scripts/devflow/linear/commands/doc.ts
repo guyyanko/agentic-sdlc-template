@@ -14,6 +14,8 @@ import {
   type Doc,
   documentsTitled,
   issueRef,
+  noteRefused,
+  notRefusedBefore,
   QUEUED,
   readIssue,
   sendWrite,
@@ -105,10 +107,12 @@ async function put(ctx: Ctx, where: string, title: string, file: string): Promis
       );
     }
     if (known !== textHash(document.content)) {
+      await noteRefused(ctx, document.id, content, known);
       throw new Refusal(
         `${ref} changed in Linear since this file was fetched; run "doc get" into a new file and redo your change there`,
       );
     }
+    notRefusedBefore(ctx, document.id, content, known);
     id = document.id;
     hash = known;
   }

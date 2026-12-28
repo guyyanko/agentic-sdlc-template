@@ -34,6 +34,8 @@ export type Rig = {
   away(...args: string[]): Promise<Run>;
   /** A process of its own, so that two can run at once and one can be stopped. */
   child(...args: string[]): { done: Promise<Run>; kill(): void };
+  /** The same from another checkout, with the same home. */
+  childIn(checkout: string, ...args: string[]): { done: Promise<Run>; kill(): void };
   file(name: string, text: string): string;
   stateFile(name: string): string;
   state<T>(name: string): T;
@@ -89,32 +91,35 @@ export async function rig(): Promise<Rig> {
     return oneAnswer(done);
   };
 
+  const childIn = (checkout: string, ...args: string[]) => {
+    const proc = spawn(process.execPath, [CLI, "linear", ...args], {
+      cwd: checkout,
+      env: { ...env, HOME: home, DEVFLOW_LINEAR_URL: fake.url },
+    });
+    let out = "";
+    let err = "";
+    proc.stdout.on("data", (chunk) => {
+      out += chunk;
+    });
+    proc.stderr.on("data", (chunk) => {
+      err += chunk;
+    });
+    const done = new Promise<Run>((resolve) =>
+      proc.on("close", (code) => resolve({ code: code ?? -1, out, err })),
+    );
+    return { done, kill: () => void proc.kill("SIGKILL") };
+  };
+
   return {
     fake,
     world,
+    childIn,
     cwd,
     home,
     env,
     run: (...args) => run(args, fake),
     away: (...args) => run(args),
-    child(...args) {
-      const proc = spawn(process.execPath, [CLI, "linear", ...args], {
-        cwd,
-        env: { ...env, HOME: home, DEVFLOW_LINEAR_URL: fake.url },
-      });
-      let out = "";
-      let err = "";
-      proc.stdout.on("data", (chunk) => {
-        out += chunk;
-      });
-      proc.stderr.on("data", (chunk) => {
-        err += chunk;
-      });
-      const done = new Promise<Run>((resolve) =>
-        proc.on("close", (code) => resolve({ code: code ?? -1, out, err })),
-      );
-      return { done, kill: () => void proc.kill("SIGKILL") };
-    },
+    child: (...args) => childIn(cwd, ...args),
     file(name, text) {
       writeFileSync(join(cwd, name), text);
       return name;

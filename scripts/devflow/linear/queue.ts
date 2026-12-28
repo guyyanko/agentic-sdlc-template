@@ -5,7 +5,14 @@ import { answer, clean, Failure, Refusal } from "../core/output.ts";
 import { LinearError } from "./client.ts";
 import { writableWorkspace } from "./workspace.ts";
 // write.ts and this file use each other, only inside functions.
-import { type Change, connect, deliver, recordText, usesRememberedIds } from "./write.ts";
+import {
+  type Change,
+  connect,
+  deliver,
+  noteRefusedWrite,
+  recordText,
+  usesRememberedIds,
+} from "./write.ts";
 
 /** A write as it is kept. `attempted` says that it may have reached Linear already. */
 export type Entry = Change & { entry: string; workspace: string; attempted: boolean };
@@ -95,6 +102,7 @@ async function flushLocked(ctx: Ctx, note: (text: string) => void): Promise<void
       remove(ctx.state, entry);
       if (result.rejected && usesRememberedIds(entry)) ids.forget();
       note(`not sent, kept in "rejected": ${entry.what} (${entry.ref}): ${result.error.message}`);
+      await noteRefusedWrite(ctx, entry, result.error);
     } else {
       setAttempted(ctx.state, entry, result.status === "keep" && result.maybeWritten);
       // Which one holds up the rest, and the real reason: Linear may well be reachable.

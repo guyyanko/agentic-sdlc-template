@@ -63,6 +63,9 @@ Text that is sent to Linear always comes from a file.
 | Create the missing labels | `linear setup --check`, then `linear setup` |
 | Copy devflow into a project | `install ../acme-app` |
 
+`claim` refuses an issue that one of your accounts holds and that is in progress: another agent
+may be on it. Add `--again` only to go on with your own work.
+
 To replace a description or a document, change the file that `show ID body` or `doc get` saved,
 and send that same file. A copy, or a text that changed in Linear since, is refused: fetch it
 again into a new file and redo your change there. Use one file per agent: devflow cannot tell two
@@ -97,6 +100,10 @@ workspace than the key opens is left alone.
 
 ## Limits
 
+- Two claims can still both win from two computers, or two state folders, with one key at the
+  same moment. `set assignee=me` is not a claim.
+- A text that was refused is refused again, but not once it was edited. So never copy an old file
+  over a fetched one.
 - Linear cannot write "only if unchanged". devflow looks just before it writes, so a change made
   in that moment can still be lost, and so can one by another agent that sends the same file.
 - Not confirmed by Linear's documents: whether a comment or a blocker changes an issue's "updated"

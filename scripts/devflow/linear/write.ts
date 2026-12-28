@@ -2,7 +2,7 @@
 // send it, how to tell whether it arrived, and what text to remember afterwards.
 import type { Ctx } from "../core/context.ts";
 import { answer, clean, Failure, Refusal, UsageError } from "../core/output.ts";
-import { rememberFetched, textHash } from "../core/state.ts";
+import { rememberFetched, rememberRefused, textHash, wasRefused } from "../core/state.ts";
 import { allPages, createClient, type LinearClient, LinearError } from "./client.ts";
 import * as work from "./gql/work.ts";
 import * as gql from "./gql/write.ts";
@@ -81,6 +81,39 @@ export class NotKnown extends Failure {
       w.op === "documentUpdate"
         ? `it is not known whether ${w.ref} was stored; run "doc get" into a new file and look`
         : `it is not known whether the change to ${w.ref} arrived; look with devflow linear show ${w.ref}`,
+    );
+  }
+}
+
+/** A replacement is refused because the text in Linear is not the one it was made from. */
+export class TextChanged extends Refusal {}
+
+/**
+ * Keep the hash of a refused text, so that it is known when it comes again. The refusal stands
+ * whether or not that works, so nothing here may take its place.
+ */
+export async function noteRefused(ctx: Ctx, id: string, text: string, from: string): Promise<void> {
+  try {
+    await ctx.state.lock("fetched", async () => rememberRefused(ctx.state, id, text, from));
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    ctx.err(answer(`note: the refused text was not remembered: ${why}`));
+  }
+}
+
+/** `noteRefused` for a write that was refused, when it replaced a text with that of a file. */
+export async function noteRefusedWrite(ctx: Ctx, w: Write, error: Error): Promise<void> {
+  const { base } = w;
+  if (!(error instanceof TextChanged) || base?.file === undefined) return;
+  const text = base.kind === "description" ? w.input.description : w.input.content;
+  await noteRefused(ctx, base.id, String(text), base.hash);
+}
+
+/** Refuse a text that was refused before and is now sent from a file that holds newer text. */
+export function notRefusedBefore(ctx: Ctx, id: string, text: string, from: string): void {
+  if (wasRefused(ctx.state, id, text, from)) {
+    throw new Refusal(
+      "this is the text that was refused before, without the newer text in Linear; redo your change in the file you fetched last",
     );
   }
 }
@@ -337,7 +370,7 @@ const documentUpdate: Operation = {
     if (textHash(document.content) === w.base?.hash) return null;
     const ours = String(w.input.content).trim();
     if ((document.content ?? "").trim() === ours) return maybeWritten ? document : null;
-    throw new Refusal(
+    throw new TextChanged(
       'the document changed in Linear since this file was fetched; run "doc get" into a new file and redo your change there',
     );
   },
@@ -490,7 +523,7 @@ const OPERATIONS: Record<WriteOp, Operation> = {
       if ((remote.description ?? "").trim() === ours) return maybeWritten ? remote : null;
       const again = `run "show ${remote.identifier} body" again`;
       // A section was not sent from a fetched file, so there is no change to redo in one.
-      throw new Refusal(
+      throw new TextChanged(
         (w as Change).appended
           ? `the description changed in Linear; ${again}`
           : `the description changed in Linear since this file was fetched; ${again} and redo your change in the new file`,
@@ -652,7 +685,10 @@ export async function sendWrite(
     }
     remove(ctx.state, entry);
     if (result.rejected && usesRememberedIds(w)) ids.forget();
-    if (result.status !== "done") throw result.error;
+    if (result.status !== "done") {
+      await noteRefusedWrite(ctx, w, result.error);
+      throw result.error;
+    }
     await recordText(ctx, w, result.returned);
     const made = (result.returned as { identifier?: string }).identifier;
     return { status: "done", ref: made ?? w.ref, returned: result.returned };

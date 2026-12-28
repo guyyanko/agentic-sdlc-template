@@ -65,7 +65,7 @@ describe("linear find", () => {
     await s.run("linear find work");
     const kept = copy(s).issues[issue(s.world, 14).id];
     expect(Object.keys(kept as object).sort()).toEqual(
-      "archivedAt assignee description id identifier labels milestone parent project sortOrder state title updatedAt".split(
+      "archivedAt assignee description id identifier labels milestone parent project sortOrder state title trashed updatedAt".split(
         " ",
       ),
     );

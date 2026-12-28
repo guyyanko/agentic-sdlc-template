@@ -33,7 +33,7 @@ export const LINEAR_HELP = `devflow linear <command>        (text always comes f
   next                          the next issue to pick up, with reasons
   show ID [SECTION|body]        one issue, one "## Section", or the description in a file
   find WORDS                    search the local copy
-  claim ID --kind K [--size S] --area A,B
+  claim ID --kind K [--size S] --area A,B [--again]
   new "TITLE" --type T [--parent ID] [--project P] [--milestone M] [--priority P] [--body FILE]
       [--kind K] [--size S] [--area A,B] [--label L] [--blocked-by ID]
   set ID [state="..."] [+label] [-label] [blocked-by=ID] [assignee=me|none]

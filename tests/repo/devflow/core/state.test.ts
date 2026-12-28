@@ -72,7 +72,8 @@ describe("the state folder", () => {
 
   it("holds only the fixed names", () => {
     const state = createState(fresh());
-    for (const name of ["ids", "issues", "queue", "rejected", "fetched"]) state.write(name, 1);
+    for (const name of ["ids", "issues", "queue", "rejected", "fetched", "refused"])
+      state.write(name, 1);
     expect(thrown(() => state.write("../x", 1)).message).toBe("no state file is called ../x");
     expect(thrown(() => state.read("other")).name).toBe("Failure");
   });

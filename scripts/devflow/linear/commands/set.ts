@@ -10,6 +10,8 @@ import {
   connect,
   issueRef,
   type LiveIssue,
+  noteRefused,
+  notRefusedBefore,
   QUEUED,
   readIssue,
   sendWrite,
@@ -65,12 +67,12 @@ function parse(args: string[]) {
 }
 
 /** The new description and what it was made from, or nothing when it is not changed. */
-function describe(
+async function describe(
   ctx: Ctx,
   issue: LiveIssue,
   body: { text: string; file: string } | undefined,
   section: string | undefined,
-): { input: { description?: string }; base?: Change["base"]; appended?: true } {
+): Promise<{ input: { description?: string }; base?: Change["base"]; appended?: true }> {
   if (body === undefined && section === undefined) return { input: {} };
   const hash = textHash(issue.description);
   if (body !== undefined) {
@@ -81,10 +83,12 @@ function describe(
       );
     }
     if (known !== hash) {
+      await noteRefused(ctx, issue.id, body.text, known);
       throw new Refusal(
         `the description changed in Linear since this file was fetched; run "show ${issue.identifier} body" again and redo your change in the new file`,
       );
     }
+    notRefusedBefore(ctx, issue.id, body.text, known);
   }
   const description = body?.text ?? appendSection(issue.description ?? "", section as string);
   // A section carries the text from Linear with it, which readInput never saw. A key in it would
@@ -164,7 +168,7 @@ export const command: Command = {
         if (has !== null && !ctx.settings.me.includes(has.id)) {
           throw new Refusal(`${live.identifier} is assigned to ${clean(has.displayName, 60)}`);
         }
-        const text = describe(ctx, live, body, section);
+        const text = await describe(ctx, live, body, section);
         return {
           ref: live.identifier,
           id: live.id,
@@ -176,11 +180,11 @@ export const command: Command = {
       shown = issue.identifier;
     } else if (changes) {
       let id = ref;
-      let text: ReturnType<typeof describe> = { input: {} };
+      let text: Awaited<ReturnType<typeof describe>> = { input: {} };
       if (body !== undefined || section !== undefined) {
         const live = await beforeWrite(() => readIssue(client, ref));
         id = live.id;
-        text = describe(ctx, live, body, section);
+        text = await describe(ctx, live, body, section);
       }
       const sent = await sendWrite(ctx, client, ids, {
         op: "issueUpdate",

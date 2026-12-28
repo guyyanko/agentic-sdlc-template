@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { uid } from "../fake/index.ts";
+import { ACME_CONFIG, makeProject, uid } from "../fake/index.ts";
 import { ADA, ADA_SECOND, GRACE } from "../write/helpers.ts";
 import {
   asked,
@@ -64,7 +64,7 @@ describe("claim", () => {
 
   it("says that an issue of mine was already mine", async () => {
     const t = rigged();
-    const r = await t.run(...claim("ACME-13"));
+    const r = await t.run(...claim("ACME-13", "--again"));
     expect(r.out).toBe(
       "OK ACME-13 claimed: In Progress, feat, web (no size: work package) (was already yours)\n",
     );
@@ -85,7 +85,7 @@ describe("claim", () => {
     const blocked = await t.run(...claim("ACME-10"));
     expect(blocked.out).toContain("(blocked by ACME-3)\n");
     t.issue(3).stateId = uid(3, 5);
-    const free = await t.run(...claim("ACME-10"));
+    const free = await t.run(...claim("ACME-10", "--again"));
     expect(free.out).not.toContain("blocked by");
   });
 
@@ -173,6 +173,9 @@ describe("claim is refused, with nothing sent", () => {
     [["claim", "ACME-14", "--kind", "feat", "--area", "web,moon"], "--area moon is unknown"],
     [claim("ACME-14", "--force"), "unknown option --force"],
     [claim("ACME-14", "--kind", "feat"), "--kind is there twice"],
+    [claim("ACME-14", "--again", "--again"), "--again is there twice"],
+    [claim("ACME-14", "--again", "yes"), "claim takes one issue id"],
+    [claim("ACME-14", "--again=yes"), "unknown option --again=yes"],
   ])("as bad usage for %j", async (args, why) => {
     const t = rigged();
     const r = await t.run(...args);
@@ -220,7 +223,7 @@ describe("claim when somebody else is faster or Linear is not well", () => {
   it("does not take an issue that was already mine for a claim that did not arrive", async () => {
     const t = rigged();
     t.fake.fail({ operation: "ClaimIssue", kind: "timeout_before" });
-    const r = await t.run(...claim("ACME-13"));
+    const r = await t.run(...claim("ACME-13", "--again"));
     expect(r.out).toBe(
       "FAILED the claim of ACME-13 did not arrive; nothing was claimed (assignee: ada)\n",
     );
@@ -310,7 +313,7 @@ describe("claim looks once more before it says anything", () => {
     intercept("ClaimIssue", () =>
       Response.json({ data: { issueUpdate: { success: false, issue: null } } }),
     );
-    const r = await t.run(...claim("ACME-13"));
+    const r = await t.run(...claim("ACME-13", "--again"));
     expect(r.out).toBe("FAILED ACME-13 was not claimed. Linear did not do it\n");
   });
 
@@ -333,7 +336,7 @@ describe("claim looks once more before it says anything", () => {
     const issue = task(13, labels);
     issue.stateId = state;
     t.fake.fail({ operation: "ClaimIssue", kind: "timeout_before" });
-    const r = await t.run(...claim("ACME-13"));
+    const r = await t.run(...claim("ACME-13", "--again"));
     expect(r.out).toBe(
       "FAILED the claim of ACME-13 did not arrive; nothing was claimed (assignee: ada)\n",
     );
@@ -345,7 +348,7 @@ describe("claim, the less usual cases", () => {
     const t = rigged();
     task();
     await t.run(...CLAIM);
-    const again = await t.run(...CLAIM);
+    const again = await t.run(...CLAIM, "--again");
     expect(again.out).toBe(
       "OK ACME-14 claimed: In Progress, feat, small, web (was already yours)\n",
     );
@@ -401,4 +404,82 @@ describe("claim, the less usual cases", () => {
     expect(held).toEqual([true, true, true]);
     expect(existsSync(lock())).toBe(false);
   });
+});
+
+const HELD = (id: string, state: string) =>
+  `REFUSED ${id} is already claimed by your account (${state}); another agent may be on it. Only to go on with your own work: add --again\n`;
+
+describe("a second claim", () => {
+  it.each([
+    ["the key's account, In Progress", ADA, 3, "In Progress"],
+    ["my other account, In Progress", ADA_SECOND, 3, "In Progress"],
+    ["the key's account, In Review", ADA, 4, "In Review"],
+  ])("is refused with nothing sent when %s holds the issue", async (_name, who, state, name) => {
+    const t = rigged();
+    Object.assign(t.issue(14), { assigneeId: who, stateId: uid(3, state) });
+    const r = await t.run(...CLAIM);
+    expect(r.out).toBe(HELD("ACME-14", name));
+    expect(r.code).toBe(1);
+    expect(sent()).toEqual([]);
+    expect(t.issue(14)).toMatchObject({ assigneeId: who, stateId: uid(3, state) });
+  });
+
+  it.each([
+    ["Backlog", 1],
+    ["Todo", 2],
+  ])("is not needed for an issue of mine that a person left in %s", async (_name, state) => {
+    const t = rigged();
+    Object.assign(t.issue(14), { assigneeId: ADA, stateId: uid(3, state) });
+    const r = await t.run(...CLAIM);
+    expect(r.out).toContain("(was already yours)\n");
+    expect(t.issue(14).stateId).toBe(IN_PROGRESS);
+  });
+
+  it("with --again takes an issue of my other account and says who held it", async () => {
+    const t = rigged();
+    Object.assign(t.issue(14), { assigneeId: ADA_SECOND, stateId: IN_PROGRESS });
+    const r = await t.run(...CLAIM, "--again");
+    expect(r.out).toContain("(was held by your account ada-second)\n");
+    expect(t.issue(14).assigneeId).toBe(ADA);
+  });
+
+  it("with --again on a free issue changes nothing about the claim", async () => {
+    const t = rigged();
+    task();
+    const r = await t.run(...CLAIM, "--again");
+    expect(r.out).toBe("OK ACME-14 claimed: In Progress, feat, small, web\n");
+    expect(sent()).toHaveLength(1);
+  });
+
+  it("is still OK when the answer of a claim with --again was lost but it arrived", async () => {
+    const t = rigged();
+    Object.assign(t.issue(14), { assigneeId: ADA_SECOND, stateId: IN_PROGRESS });
+    t.fake.fail({ operation: "ClaimIssue", kind: "timeout_after" });
+    const r = await t.run(...CLAIM, "--again");
+    expect(r.code).toBe(0);
+    expect(sent()).toHaveLength(1);
+  });
+
+  it.each(["one checkout", "two checkouts"])(
+    "from two processes at once in %s: one OK, one REFUSED, one claim sent",
+    async (layout) => {
+      const t = rigged();
+      // Long enough that the answer held back below is not a timeout.
+      t.env.DEVFLOW_TIMEOUT_MS = "20000";
+      // The first claim is held until the other process has looked at the issue, or for a while.
+      // With the lock it cannot look before this claim is through.
+      t.fake.before("ClaimIssue", async () => {
+        const end = Date.now() + 3000;
+        while (asked(t, "ReadForClaim").length < 2 && Date.now() < end) {
+          await new Promise((done) => setTimeout(done, 10));
+        }
+      });
+      const other = layout === "one checkout" ? t.cwd : makeProject({ config: ACME_CONFIG }).cwd;
+      const runs = await Promise.all([t.child(...CLAIM).done, t.childIn(other, ...CLAIM).done]);
+      expect(runs.map((r) => r.out.split(" ")[0]).sort()).toEqual(["OK", "REFUSED"]);
+      expect(runs.find((r) => r.code === 1)?.out).toBe(HELD("ACME-14", "In Progress"));
+      expect(sent()).toHaveLength(1);
+    },
+    60_000,
+  );
 });

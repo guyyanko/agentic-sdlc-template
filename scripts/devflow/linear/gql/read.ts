@@ -2,11 +2,11 @@
 // by Linear's rule: 0.1 a field, 1 an object, a connection its `first` times what it holds.
 // The limit is 10,000 a query.
 
-// One label: 1 + name 0.1 + parent (1 + 0.1) = 2.2. One issue: itself 1, seven fields 0.7,
+// One label: 1 + name 0.1 + parent (1 + 0.1) = 2.2. One issue: itself 1, eight fields 0.8,
 // state 1.3, assignee 1.2, parent 1.2, project 1.2, milestone 1.2, labels 20 x 2.2 = 44 and
-// their pageInfo 1.2: under 53.
+// their pageInfo 1.2: under 54.
 const ISSUE_FIELDS = `
-  id identifier title description sortOrder updatedAt archivedAt
+  id identifier title description sortOrder updatedAt archivedAt trashed
   state { name type position }
   assignee { id displayName }
   labels(first: 20) { nodes { name parent { name } } pageInfo { hasNextPage endCursor } }
@@ -14,7 +14,7 @@ const ISSUE_FIELDS = `
   project { id name }
   projectMilestone { id name }`;
 
-// 100 issues x 53 = 5,300, and under 10 for the workspace, the team and the pageInfo.
+// 100 issues x 54 = 5,400, and under 10 for the workspace, the team and the pageInfo.
 export const ISSUES = `query ReadIssues($key: String!, $filter: IssueFilter, $after: String, $includeArchived: Boolean, $orderBy: PaginationOrderBy) {
   organization { id }
   teams(first: 1, filter: { key: { eq: $key } }) { nodes { id } }
@@ -24,7 +24,7 @@ export const ISSUES = `query ReadIssues($key: String!, $filter: IssueFilter, $af
   }
 }`;
 
-// One issue and its web address: under 54.
+// One issue and its web address: under 55.
 export const ISSUE = `query ReadIssue($id: String!) {
   issue(id: $id) { url ${ISSUE_FIELDS} }
 }`;
