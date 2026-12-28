@@ -48,6 +48,10 @@ function tree(dir: string): Record<string, string> {
 
 const tsFiles = (dir: string) =>
   (fs.readdirSync(dir, { recursive: true }) as string[]).filter((f) => f.endsWith(".ts"));
+/** The version of the tool under test. */
+const VERSION = fs.readFileSync(join(TOOL, "VERSION"), "utf8").trim();
+/** A made-up version that a changed copy of the tool carries, newer than the tool under test. */
+const NEWER = "9.0.0";
 const BESIDE = ["README.md", "VERSION", "devflow.config.example.json", "devflow.sh"];
 const EXPECTED = [...tsFiles(TOOL), ...BESIDE, "package.json"].sort();
 
@@ -101,12 +105,12 @@ describe("install into a fresh checkout", () => {
   it("copies the list and writes each file's SHA-256 and the version", async () => {
     const dir = checkout();
     const run = await install(dir);
-    expect(run.out).toBe(`OK "${dir}" devflow 0.1.0 installed (${EXPECTED.length} files)`);
+    expect(run.out).toBe(`OK "${dir}" devflow ${VERSION} installed (${EXPECTED.length} files)`);
     expect(run.code).toBe(0);
     expect(run.err).toContain("devflow.config.example.json to devflow.config.json");
     expect(run.err).toContain("commit the folder scripts/devflow");
     expect(Object.keys(tree(copyOf(dir))).sort()).toEqual([...EXPECTED, "INSTALLED.json"].sort());
-    expect(manifest(dir).version).toBe("0.1.0");
+    expect(manifest(dir).version).toBe(VERSION);
     expect(Object.keys(manifest(dir).files).sort()).toEqual(EXPECTED);
     for (const [name, hash] of Object.entries(manifest(dir).files)) {
       expect(sha(join(copyOf(dir), name)), name).toBe(hash);
@@ -140,7 +144,7 @@ describe("install into a fresh checkout", () => {
     await install(dir);
     const before = fs.statSync(join(copyOf(dir), "INSTALLED.json")).ino;
     const run = await install(dir);
-    expect(run).toEqual({ code: 0, out: `OK "${dir}" devflow is already 0.1.0`, err: "" });
+    expect(run).toEqual({ code: 0, out: `OK "${dir}" devflow is already ${VERSION}`, err: "" });
     expect(fs.statSync(join(copyOf(dir), "INSTALLED.json")).ino).toBe(before);
   });
 
@@ -155,7 +159,7 @@ describe("install into a fresh checkout", () => {
     put(join(other, "devflow.config.json"), own);
     await install(other);
     const tool = toolCopy();
-    put(join(tool, "VERSION"), "0.2.0\n");
+    put(join(tool, "VERSION"), `${NEWER}\n`);
     put(join(tool, "devflow.config.json"), "{}");
     expect(installFrom(tool, other).code).toBe(0);
     expect(fs.readFileSync(join(other, "devflow.config.json"), "utf8")).toBe(own);
@@ -173,13 +177,13 @@ describe("an update", () => {
 
     fs.rmSync(join(tool, "core/old-part.ts"));
     put(join(tool, "core/new-part.ts"), "export const fresh = 1;\n");
-    put(join(tool, "VERSION"), "0.2.0\n");
+    put(join(tool, "VERSION"), `${NEWER}\n`);
     const run = installFrom(tool, dir);
-    expect(run.out).toBe(`OK "${dir}" devflow updated from 0.1.0 to 0.2.0`);
+    expect(run.out).toBe(`OK "${dir}" devflow updated from ${VERSION} to ${NEWER}`);
     expect(Object.keys(tree(copyOf(dir))).sort()).toEqual(
       [...EXPECTED, "INSTALLED.json", "core/mine.ts", "core/new-part.ts", "my-notes.md"].sort(),
     );
-    expect(manifest(dir).version).toBe("0.2.0");
+    expect(manifest(dir).version).toBe(NEWER);
     expect(manifest(dir).files["core/old-part.ts"]).toBeUndefined();
     expect(leftovers(dir)).toEqual([]);
   });
@@ -204,7 +208,7 @@ describe("an update", () => {
     expect(installFrom(tool, dir).code).toBe(0);
     expect(modes()).toEqual([0o755, 0o644]);
     fs.chmodSync(join(copyOf(dir), "devflow.sh"), 0o644);
-    put(join(tool, "VERSION"), "0.2.0\n");
+    put(join(tool, "VERSION"), `${NEWER}\n`);
     expect(installFrom(tool, dir).code).toBe(0);
     expect(modes()).toEqual([0o755, 0o644]);
   });
@@ -213,7 +217,7 @@ describe("an update", () => {
     const dir = checkout();
     await install(dir);
     fs.rmSync(join(copyOf(dir), "cli.ts"));
-    expect((await install(dir)).out).toContain("updated from 0.1.0 to 0.1.0");
+    expect((await install(dir)).out).toContain(`updated from ${VERSION} to ${VERSION}`);
     expect(sha(join(copyOf(dir), "cli.ts"))).toBe(sha(join(TOOL, "cli.ts")));
   });
 });
@@ -427,7 +431,7 @@ describe("install refuses and writes nothing", () => {
 });
 
 describe("a failure while installing", () => {
-  /** An installed 0.1.0 and a newer tool to update it with. */
+  /** A copy noted as older than the tool, so that an update has work to do. */
   async function installed() {
     const dir = checkout();
     await install(dir);

@@ -1,8 +1,31 @@
-# devflow: a Linear board for agents
+# devflow: a request from start to finish, and a Linear board for agents
 
-A small command line that lets agents read and change a Linear board in short answers. It needs
-Node 24.2 or newer and nothing else. It is optional: a project works without it, and the template
-it comes from keeps its own board in local files.
+A small command line with two parts, both with short answers. It needs Node 24.2 or newer. The
+lifecycle commands are part of the method of the template it comes from (`/build` uses them). Linear
+is optional: without a `devflow.config.json` there is no board, and the lifecycle commands work from
+local files.
+
+## A request from start to finish
+
+The five commands drive `scripts/team/request.sh`, so they need it. Settings are needed only for
+Linear. `status` reads local files only.
+
+| What it does | Example |
+|---|---|
+| Can a request start here? With an id: which files another request changes too | `look` |
+| New branch, request folder and empty board; `--issue` claims the issue first | `start sign-in --kind feat --size small --issue ACME-14 --area web` |
+| Open requests, their tasks, what waits for you, the newest backlog lines | `status` |
+| List all that is not ready, else open or update the pull request | `publish 20260105-sign-in --title "feat(web): add sign-in"` |
+| After the merge: close, move follow-ups to the backlog, set the issue to Done | `finish 20260105-sign-in` |
+
+`publish --check` only checks; a large request adds `--milestone M1`. `finish` also takes
+`--milestone`, `--abandon`, `--no-pr` or `--handover`, and lists task branches left over. With a
+linked issue, `publish` moves it from In Progress to In Review.
+
+They never merge a pull request, push by themselves, or change a branch in a way `request.sh` does
+not. `finish` refuses to close a branch with commits the merged pull request did not contain. If
+Linear cannot be asked because of the key or the settings, `publish` and `finish` answer `FAILED`
+after their main step: fix the cause and run the same command again.
 
 ## Install and update
 
@@ -39,8 +62,8 @@ repository. Never paste it into a chat.
 
 ## Commands
 
-Run them as `bash scripts/devflow/devflow.sh <command>`; `--help` on any one shows its options.
-Text that is sent to Linear always comes from a file.
+Run all commands as `bash scripts/devflow/devflow.sh <command>`; `--help` on any one shows its
+options. Text that is sent to Linear always comes from a file.
 
 | Command | Example |
 |---|---|
@@ -92,7 +115,8 @@ stderr. Long text goes to a file under `.build/devflow`, and its path is printed
 
 ## Live, the copy and the queue
 
-`board`, `next`, `claim` and everything that changes something ask Linear at that moment. `find`
+`board`, `next`, `claim` and everything that changes something ask Linear at that moment. A command
+that reaches Linear, `look` too, also sends the changes that wait in the queue. `find`
 searches a local copy, refreshed first, and says so when it could not be. `show` uses the copy only
 when Linear cannot be reached, and says so; blockers and comments are then unknown.
 

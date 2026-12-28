@@ -168,8 +168,7 @@ When the first developer cannot be reached (an earlier session, a restart), laun
 ## Reviewer (`subagent_type: "reviewer"`)
 
 ```
-You review <id>/T<n>. REPO_ROOT is <abs repo root>. The brief is <REQ_DIR>/tasks/T<n>.md and the developer's report is <report path>. The branch <branch> is in <worktree path> (the developer's REPORT path without the trailing /.build/requests/<id>/reports/T<n>.md; or see git worktree list); make your own detached worktree for checks and mutation probes, and remove it when you finish. Run the Verify commands and pnpm check yourself; after a passing check on a clean tree run bash scripts/team/request.sh record-pass <id> T<n> from that worktree. Write <REQ_DIR>/reviews/T<n>-r<k>.md, starting with "## Summary", using docs/process/templates/review.md. Anything real but out of scope: append one line to <REQ_DIR>/follow-ups.md.
-<Small request only: also run the "Verify for the whole request" block of <REQ_DIR>/plan.md and write <REQ_DIR>/verify.md.>
+You review <id>/T<n>. REPO_ROOT is <abs repo root>. The brief is <REQ_DIR>/tasks/T<n>.md and the developer's report is <report path>. The branch <branch> is in <worktree path> (the developer's REPORT path without the trailing /.build/requests/<id>/reports/T<n>.md; or see git worktree list); make your own detached worktree for checks and mutation probes, and remove it when you finish. Run the Verify commands and pnpm check yourself; after a passing check on a clean tree run bash scripts/team/request.sh record-pass <id> T<n> from that worktree. Write <REQ_DIR>/reviews/T<n>-r<k>.md, starting with "## Summary", using docs/process/templates/review.md. Anything real but out of scope: append one line that begins with "- " to <REQ_DIR>/follow-ups.md.
 <A sync branch: the brief is the developer's report; check that every conflicted file keeps both sides' intent, that nothing else changed, and that the branch contains origin/main and the tip of build/<id>.>
 Integration tests need TEST_DATABASE_URL from scripts/team/testpg.sh url.
 <FILES>
@@ -180,12 +179,18 @@ Integration tests need TEST_DATABASE_URL from scripts/team/testpg.sh url.
 <RETURN>
 ```
 
-Round 2: `SendMessage` the same reviewer: "The developer fixed round <k> (its report is updated). Check again and write <REQ_DIR>/reviews/T<n>-r<k+1>.md. <Small request only: if the request Verify result changes, also refresh <REQ_DIR>/verify.md.>"
+Round 2: `SendMessage` the same reviewer: "The developer fixed round <k> (its report is updated). Check again and write <REQ_DIR>/reviews/T<n>-r<k+1>.md."
+
+Small request only, after `integrate` answered `MERGED` (again after every later merge): `SendMessage` the same reviewer, or launch a new `reviewer` with this text if it cannot be reached:
+
+```
+<id>/T<n> is merged. Run the "Verify for the whole request" block of <REQ_DIR>/plan.md on build/<id>, in your own detached worktree of that branch, and remove it afterwards. Run pnpm check too, unless the tip's tree is in <REQ_DIR>/checked-trees. Write <REQ_DIR>/verify.md, starting with "## Summary" and a first line "Verify: pass" or "Verify: fail". REF is <id>/verify; STATUS approve for pass, request_changes for fail.
+```
 
 Reviewer, over a whole request (security or infra kind; same `subagent_type`):
 
 ```
-You review the whole of request <id> as a <security | infra> reviewer. REPO_ROOT is <abs repo root>. The change is git diff origin/main...build/<id>; the plan is <REQ_DIR>/plan.md. Make your own detached worktree of build/<id> for probes and remove it when you finish. Do not run record-pass. Write <REQ_DIR>/reviews/request-<kind>-r<k>.md, starting with "## Summary" and the verdict, using docs/process/templates/review.md. Anything real but out of scope: append one line to <REQ_DIR>/follow-ups.md.
+You review the whole of request <id> as a <security | infra> reviewer. REPO_ROOT is <abs repo root>. The change is git diff origin/main...build/<id>; the plan is <REQ_DIR>/plan.md. Make your own detached worktree of build/<id> for probes and remove it when you finish. Do not run record-pass. Write <REQ_DIR>/reviews/request-<kind>-r<k>.md, starting with "## Summary" and the verdict, using docs/process/templates/review.md. Anything real but out of scope: append one line that begins with "- " to <REQ_DIR>/follow-ups.md.
 <FILES>
 <CODEGRAPH>
 <DOCKER>
@@ -196,7 +201,7 @@ Also follow docs/process/specialists/<security | infra-deploy>.md for this work.
 ## Gate-checker, for a request's Verify (`subagent_type: "gate-checker"`)
 
 ```
-You run the Verify for request <id> on the branch build/<id>. REPO_ROOT is <abs repo root>. Read <REQ_DIR>/plan.md for the "Verify for the whole request" block. Run it and pnpm check (skip pnpm check if the tip's tree is in <REQ_DIR>/checked-trees), plus every integration suite the work touched (TEST_DATABASE_URL comes from scripts/team/testpg.sh url) and pnpm e2e if the request changes what people see. Write <REQ_DIR>/verify.md, starting with "## Summary" and a first line "Verify: pass" or "Verify: fail". Anything real but out of scope: append one line to <REQ_DIR>/follow-ups.md.
+You run the Verify for request <id> on the branch build/<id>. REPO_ROOT is <abs repo root>. Read <REQ_DIR>/plan.md for the "Verify for the whole request" block. Run it and pnpm check (skip pnpm check if the tip's tree is in <REQ_DIR>/checked-trees), plus every integration suite the work touched (TEST_DATABASE_URL comes from scripts/team/testpg.sh url) and pnpm e2e if the request changes what people see. Write <REQ_DIR>/verify.md, starting with "## Summary" and a first line "Verify: pass" or "Verify: fail". Anything real but out of scope: append one line that begins with "- " to <REQ_DIR>/follow-ups.md.
 <FILES>
 <CODEGRAPH>
 <DOCKER>
@@ -208,13 +213,13 @@ Use that block as it is for a request. For the other jobs of the gate-checker, r
 A work package's Verify, in an orchestrated large request:
 
 ```
-You run the Verify for work package WP-<w> of request <id> on the branch build/<id>. REPO_ROOT is <abs repo root>. Read <REQ_DIR>/plan-WP-<w>.md for its "Verify for the whole request" block. Run it and pnpm check (skip pnpm check if the tip's tree is in <REQ_DIR>/checked-trees), plus every integration suite the work package touched. Write <REQ_DIR>/verify-WP-<w>.md, starting with "## Summary" and a first line "Verify: pass" or "Verify: fail". REF is <id>/verify. Out of scope findings: one line each in <REQ_DIR>/follow-ups.md.
+You run the Verify for work package WP-<w> of request <id> on the branch build/<id>. REPO_ROOT is <abs repo root>. Read <REQ_DIR>/plan-WP-<w>.md for its "Verify for the whole request" block. Run it and pnpm check (skip pnpm check if the tip's tree is in <REQ_DIR>/checked-trees), plus every integration suite the work package touched. Write <REQ_DIR>/verify-WP-<w>.md, starting with "## Summary" and a first line "Verify: pass" or "Verify: fail". REF is <id>/verify. Out of scope findings: one line each, beginning with "- ", in <REQ_DIR>/follow-ups.md.
 ```
 
 A milestone gate:
 
 ```
-You run the gate of milestone M<n> for request <id> on the branch build/<id>. REPO_ROOT is <abs repo root>. The criteria are in <REQ_DIR>/milestones/M<n>.md. Check every one: run the commands, every integration suite the milestone touched, and pnpm e2e. Do not run any plan's Verify block. Write <REQ_DIR>/gate-M<n>-result-r<k>.md, starting with "## Summary" and a first line "Gate M<n>: pass" or "Gate M<n>: fail", then one line per criterion with its evidence. REF is <id>/gate-M<n>. Out of scope findings: one line each in <REQ_DIR>/follow-ups.md.
+You run the gate of milestone M<n> for request <id> on the branch build/<id>. REPO_ROOT is <abs repo root>. The criteria are in <REQ_DIR>/milestones/M<n>.md. Check every one: run the commands, every integration suite the milestone touched, and pnpm e2e. Do not run any plan's Verify block. Write <REQ_DIR>/gate-M<n>-result-r<k>.md, starting with "## Summary" and a first line "Gate M<n>: pass" or "Gate M<n>: fail", then one line per criterion with its evidence. REF is <id>/gate-M<n>. Out of scope findings: one line each, beginning with "- ", in <REQ_DIR>/follow-ups.md.
 ```
 
 A spike:

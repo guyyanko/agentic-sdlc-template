@@ -40,7 +40,7 @@ The package in `package.json` is called `project-template`; rename it to your sl
 | Several builders | Delete nothing; ignore [docs/process/several-builders.md](docs/process/several-builders.md). |
 | Large requests | Nothing to remove: `ORCHESTRATE.md` runs only when a request is large. |
 | The code graph | Ask `/build` to remove it: the role files, `.mcp.json`, the scripts and tests name it. |
-| `devflow`, the optional Linear board tool | Delete `scripts/devflow/` and `tests/repo/devflow/`, and take `scripts/devflow` out of `tsconfig.json` and `graphql` out of `package.json`. |
+| Linear, the optional board in `devflow` | Do not make a `devflow.config.json`. Removing the whole `devflow` tool is a `/build` request, because the process docs name it. |
 | The default stack | Record another one in `docs/decisions.md` (it replaces D-4) and ask `/build` to change the tooling. |
 
 ## What the project still has to add
