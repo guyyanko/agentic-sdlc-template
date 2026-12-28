@@ -78,6 +78,7 @@ export const EXAMPLES: Example[] = [
   // The lifecycle commands get a git project, made when the first of them runs: see `lifecycle`.
   { command: "look", args: ["look"], kind: "text" },
   { command: "status", args: ["status"], kind: "text" },
+  { command: "read", args: ["read", `${DEMO}/verify`], kind: "text" },
   {
     command: "start",
     args: "start other --kind feat --size small --issue ACME-14 --area web".split(" "),
@@ -87,7 +88,7 @@ export const EXAMPLES: Example[] = [
   { command: "finish", args: ["finish", DEMO], kind: "text" },
 ];
 
-const LIFECYCLE = ["look", "status", "start", "publish", "finish"];
+const LIFECYCLE = ["look", "status", "read", "start", "publish", "finish"];
 
 /**
  * A git project with an origin, the request `DEMO` ready for its pull request and much to say:

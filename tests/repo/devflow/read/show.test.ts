@@ -226,6 +226,16 @@ describe("linear show ID body", () => {
     expect(existsSync(join(stateFolder(s), "fetched.json"))).toBe(false);
   });
 
+  it("writes no whole key to the file when a terminal link holds it", async () => {
+    const s = await setup();
+    const shaped = ["lin", "api", "x".repeat(40)].join("_");
+    const link = (key: string) => `\x1b]8;;https://example.com/?k=${key}\x1b\\docs`;
+    issue(s.world, 14).description = `see ${link(shaped)} and ${link(KEY)}`;
+    const r = await s.run("linear show ACME-14 body");
+    expect(r.code).toBe(0);
+    expect(read(printed(r))).toBe(`see ${link("[key]")} and ${link("[key]")}`);
+  });
+
   it("makes no path from a title, whatever it holds", async () => {
     const s = await setup();
     issue(s.world, 14).title = "../../x/\u0000y";

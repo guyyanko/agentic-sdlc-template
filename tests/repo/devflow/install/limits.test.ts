@@ -115,7 +115,7 @@ describe("the measure itself", () => {
   });
 
   it("reads the names from the help and finds an example for each", () => {
-    expect(commandNames()).toHaveLength(18);
+    expect(commandNames()).toHaveLength(19);
     const known = new Set(EXAMPLES.map((e) => e.command));
     expect(commandNames().filter((name) => !known.has(name))).toEqual([]);
     const more = `${LINEAR_HELP}\n  release NAME`;

@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, uid } from "../fake/index.ts";
-import { KEY, type Rig, rig } from "./helpers.ts";
+import { KEY, type Rig, rig, SHAPED } from "./helpers.ts";
 
 let t: Rig;
 beforeEach(async () => {
@@ -37,6 +37,20 @@ describe("comment", () => {
   it("refuses a text that holds the key", async () => {
     t.file("note.md", `key: ${KEY}`);
     expect((await t.run("comment", "ACME-14", "note.md")).out).toMatch(/^REFUSED the text holds/);
+    expect(t.fake.requests).toEqual([]);
+  });
+
+  it("refuses a text that holds a key-shaped text split by colour codes", async () => {
+    t.file("note.md", `log: ${SHAPED.slice(0, 8)}\x1b[01;31m\x1b[K${SHAPED.slice(8)}\x1b[m`);
+    const run = await t.run("comment", "ACME-14", "note.md");
+    expect(run.out).toMatch(/^REFUSED the text holds a Linear key/);
+    expect(t.fake.requests).toEqual([]);
+  });
+
+  it("refuses a text that holds a whole key inside a terminal link", async () => {
+    t.file("note.md", `see \x1b]8;;https://example.com/?k=${SHAPED}\x1b\\docs\x1b]8;;\x1b\\`);
+    const run = await t.run("comment", "ACME-14", "note.md");
+    expect(run.out).toMatch(/^REFUSED the text holds a Linear key/);
     expect(t.fake.requests).toEqual([]);
   });
 

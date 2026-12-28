@@ -11,6 +11,7 @@ const EXPECTED = `devflow: a request from start to finish, and the project board
   devflow look [ID]             can I start here; with ID: what others change too
   devflow start SLUG --kind K --size S [--issue ID --area A,B]
   devflow status [ID]           open requests, what waits for the person, the backlog
+  devflow read ID/T3|DOC [SECTION]   one section of a file: a Summary, or a part of a document
   devflow publish ID --title T  check that it is ready, then open the pull request
   devflow finish ID             after the merge: close it and move its follow-ups
   devflow check                 is the key there, does Linear answer, who am I
@@ -65,7 +66,7 @@ const NAMES = [
   "project",
   "setup",
 ];
-const LIFECYCLE = ["look", "start", "status", "publish", "finish"];
+const LIFECYCLE = ["look", "start", "status", "read", "publish", "finish"];
 const COMMANDS = [
   ...LIFECYCLE.map((n) => [n, `flow/${n}.ts`, [n]]),
   ["check", "commands/check.ts", ["check"]],

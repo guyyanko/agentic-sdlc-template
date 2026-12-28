@@ -151,6 +151,15 @@ describe("publish: the arguments", () => {
     expect(run.err).toContain("a large request needs --milestone M<n>");
   });
 
+  it("refuses a title with a key-shaped text split by an invisible character", async () => {
+    const s = await project();
+    const split = `${SHAPED.slice(0, 8)}\u200b${SHAPED.slice(8)}`;
+    const run = await s.run(["publish", DEMO, "--title", `feat: ${split}`]);
+    expect(run.code).not.toBe(0);
+    expect(run.err).toContain("the title holds a Linear key or text like one");
+    expect(s.requestCalls()).toEqual([]);
+  });
+
   it("refuses a request that is not in this checkout", async () => {
     const s = await project();
     const run = await s.run(["publish", "20260105-other", "--check"]);
@@ -340,6 +349,18 @@ describe("publish --check: each reason on its own", () => {
     [
       "a key-shaped text in pr.md",
       { "pr.md": PR(`the key ${SHAPED}\n`) },
+      {},
+      ["pr.md holds a Linear key or text like one"],
+    ],
+    [
+      "a key-shaped text split by a colour code in pr.md",
+      { "pr.md": PR(`${SHAPED.slice(0, 8)}\x1b[31m${SHAPED.slice(8)}\n`) },
+      {},
+      ["pr.md holds a Linear key or text like one"],
+    ],
+    [
+      "a key-shaped text inside a terminal link in pr.md",
+      { "pr.md": PR(`\x1b]8;;https://example.com/?k=${SHAPED}\x1b\\docs\x1b]8;;\x1b\\\n`) },
       {},
       ["pr.md holds a Linear key or text like one"],
     ],

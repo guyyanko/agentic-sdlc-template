@@ -1,7 +1,7 @@
 // The key must be in no output and in no file, whatever goes wrong. It is shaped like a real one,
 // kept in the file a person would make, and also pasted into the texts Linear returns.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Fault } from "../fake/index.ts";
 import { cleanup } from "../fake/index.ts";
@@ -144,6 +144,38 @@ describe("the search for the key", () => {
     expect(shown.printed).toContain("[key]");
     const listed = await once({ command: "linear board", args: ["linear", "board"], kind: "list" });
     expect(listed.printed).toContain("[key]");
+  });
+});
+
+describe("a key split by codes in the texts of Linear", () => {
+  const colour = "\x1b[01;31m\x1b[K";
+  const split = (key: string) => `${key.slice(0, 8)}${colour}${key.slice(8)}`;
+  /** A key that is not shaped like one, known only as the variable. */
+  const OWN = "test-key-not-real";
+
+  it.each([
+    ["shaped like a Linear key", KEY],
+    ["given in DEVFLOW_LINEAR_KEY", OWN],
+  ])("is in no line and no file of linear commands when it is %s", async (_, key) => {
+    const world = acmeWorld();
+    issue(world, 14).title = `x ${split(key)}`;
+    issue(world, 13).description = `## Plan\n\nfound ${split(key)} here\n`;
+    const r = await rig(world, { DEVFLOW_LINEAR_KEY: OWN });
+    try {
+      const board = await r.run(["linear", "board"]);
+      const section = await r.run(["linear", "show", "ACME-13", "Plan"]);
+      const body = await r.run(["linear", "show", "ACME-13", "body"]);
+      expect([board.code, section.code, body.code]).toEqual([0, 0, 0]);
+      expect(board.out).toContain("x [key]");
+      expect(section.out).toContain("found [key] here");
+      const file = /saved to (.+) \(|full text: (.+)$/m.exec(body.out);
+      const saved = readFileSync(resolve(r.cwd, (file?.[1] ?? file?.[2]) as string), "utf8");
+      expect(saved).toContain("found [key] here");
+      const printed = [board, section, body].map((run) => run.out + run.err).join("");
+      expect(printed).not.toContain(key.slice(8, 20));
+    } finally {
+      await r.fake.close();
+    }
   });
 });
 

@@ -40,3 +40,51 @@ export const templateSlot = (text: string) =>
   [...text.matchAll(/<(?![\s!])[^<>]*>/g)]
     .map((found) => found[0])
     .find((slot) => /[ |\n]/.test(slot) && !/\n[ \t]*\n/.test(slot));
+
+/** A "## " section; `text` starts with its heading line. */
+export type Section = { heading: string; text: string };
+
+const FENCE_OPEN = /^\s*(?:(?:[-+*]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})/;
+const FENCE_CLOSE = /^\s*(`{3,}|~{3,})\s*$/;
+
+/** A heading in a code fence is none. A section ends at the next "## " or "# " heading. */
+export function sections(markdown: string): Section[] {
+  const found: { heading: string; lines: string[] }[] = [];
+  let open: { heading: string; lines: string[] } | null = null;
+  let fence = "";
+  for (const line of markdown.split(/\r?\n/)) {
+    if (fence !== "") {
+      const close = FENCE_CLOSE.exec(line)?.[1];
+      if (close !== undefined && close[0] === fence[0] && close.length >= fence.length) fence = "";
+    } else {
+      // The end is trimmed first: a pattern that does it takes square time on many spaces.
+      const heading = /^ {0,3}(#{1,2})(?=[ \t]|$)(.*)$/.exec(line.trimEnd());
+      if (heading) {
+        open = null;
+        if (heading[1] === "##") {
+          const title = (heading[2] ?? "")
+            .trim()
+            .replace(/(^|[ \t])#+$/, "")
+            .trim();
+          open = { heading: title, lines: [] };
+          found.push(open);
+        }
+      } else fence = FENCE_OPEN.exec(line)?.[1] ?? "";
+    }
+    open?.lines.push(line);
+  }
+  return found.map((s) => ({ heading: s.heading, text: s.lines.join("\n").trimEnd() }));
+}
+
+/** By the number of a heading, or by the start of its words, with or without that number. */
+export function findSection(all: Section[], wanted: string): Section[] {
+  const start = wanted.trim().toLowerCase();
+  if (start === "") return [];
+  const number = /^(\d+)\.?$/.exec(start)?.[1];
+  return all.filter(({ heading }) => {
+    const title = heading.replace(/[`*]/g, "").toLowerCase();
+    if (number !== undefined) return /^(\d+)(?!\.?\d)/.exec(title)?.[1] === number;
+    const words = title.replace(/^\d+(?:\.\d+)*[.):]?\s+/, "");
+    return title.startsWith(start) || words.startsWith(start);
+  });
+}
