@@ -204,3 +204,63 @@ describe("ghSignedIn and gitRead", () => {
     });
   });
 });
+
+describe("gitRead with rev-list", () => {
+  it.each([
+    [["--max-count=1", "HEAD"]],
+    [["--first-parent", "--parents", "HEAD"]],
+    [["--format=%s", "HEAD"]],
+    [["--max-count=1", "HEAD..HEAD"]],
+  ])("lets through %j", async (args) => {
+    const s = await sandbox();
+    expect(await gitRead(ctxFor(s), "rev-list", ...args)).toMatchObject({ code: 0, err: "" });
+  });
+
+  it.each(
+    [
+      "--all",
+      "--objects",
+      "--stdin",
+      "--max-count=2",
+      "--max-count",
+      "-n1",
+      "--format=%H",
+      "--pretty=%s",
+      "--first",
+      "--output=ran",
+      "--",
+    ].map((option) => [option] as const),
+  )("does not let it through with %s", async (option) => {
+    const s = await sandbox();
+    await expect(gitRead(ctxFor(s), "rev-list", "HEAD", option)).rejects.toThrow(/only reads/);
+  });
+});
+
+describe.each([
+  ["merge-tree", ["--write-tree"]],
+  ["diff-tree", ["-r", "--name-only", "--no-renames", "--ignore-submodules=none"]],
+] as const)("gitRead with %s", (what, options) => {
+  async function commit() {
+    const s = await sandbox();
+    return { ctx: ctxFor(s), sha: await s.git("rev-parse", "HEAD") };
+  }
+
+  it("lets through its options with two full commit ids", async () => {
+    const { ctx, sha } = await commit();
+    expect(await gitRead(ctx, what, ...options, sha, sha)).toMatchObject({ code: 0, err: "" });
+  });
+
+  it.each([
+    ["no options", (sha: string) => [sha, sha]],
+    ["one id", (sha: string) => [...options, sha]],
+    ["three ids", (sha: string) => [...options, sha, sha, sha]],
+    ["a name", (sha: string) => [...options, sha, "HEAD"]],
+    ["a short id", (sha: string) => [...options, sha, sha.slice(0, 12)]],
+    ["one more option", (sha: string) => [...options, "--stdin", sha, sha]],
+    ["another option in place", (sha: string) => ["-z", ...options.slice(1), sha, sha]],
+    ["an option as an id", (sha: string) => [...options, sha, "--stdin"]],
+  ])("does not let it through with %s", async (_, args) => {
+    const { ctx, sha } = await commit();
+    await expect(gitRead(ctx, what, ...args(sha))).rejects.toThrow(/only reads/);
+  });
+});

@@ -15,6 +15,7 @@ import {
   UsageError,
 } from "../core/output.ts";
 import { linear } from "./linear.ts";
+import { outsideCode, readable, templateSlot } from "./markdown.ts";
 import { boardRows, isOpen, openItems, type Request, readRequest, readText } from "./request.ts";
 import { gitRead, step, stepFailed } from "./run.ts";
 
@@ -99,9 +100,10 @@ function briefs(r: Request, rows: string[], reasons: string[]): void {
   }
 }
 
-function tasks(r: Request, reasons: string[]): void {
+/** Returns the ids of the tasks that are marked merged. */
+function tasks(r: Request, reasons: string[]): string[] {
   const board = read(r, "board.md", reasons);
-  if (board === undefined) return;
+  if (board === undefined) return [];
   const rows = boardRows(r);
   const counted = rows.filter(
     (row) => !REPLACED_STATUS.test(row.status) && !REPLACED_TITLE.test(row.title),
@@ -127,6 +129,7 @@ function tasks(r: Request, reasons: string[]): void {
     if (at >= 0) inTable.splice(at, 1);
     else reasons.push(`board.md has a row for ${task} outside its task table`);
   }
+  return counted.filter((row) => row.status === "merged").map((row) => bare(row.task));
 }
 
 /** The markdown marks that may stand before the words of a result line. */
@@ -139,12 +142,28 @@ const firstLine = (text: string, start: RegExp) =>
     .map((line) => line.trim())
     .find((line) => start.test(line.replace(LEAD, "")));
 
-/** What a reader sees: a comment or a fence that is not closed hides all that follows it. */
-const readable = (text: string) =>
-  withoutFences(text.replace(/<!--[\s\S]*?(?:-->|$)/g, ""), false)
-    .split("\n")
-    .filter((line) => !/^(?: {4}|\t)/.test(line))
-    .join("\n");
+/** Also what may stand before a line of a list: "1.", "(2)", "a)" or a checkbox. */
+const LISTED = /^(?:[\s#>*_`~+-]|\[[ x]?\]|\(?\d+[.)]|\(?[a-z][.)](?=\s))+/i;
+
+/** A cell that is a result, not a word that only begins like one. */
+const BAD_CELL = /^[\s*_`~]*(?:fail(?:ed)?|blocked|request[\s_-]*changes)(?![a-z])/i;
+
+/**
+ * The first line that holds a bad result, as it is: at its start, in a table cell, or with the
+ * label in one cell and the result in the next.
+ */
+const badLine = (text: string, bad: RegExp) =>
+  text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => {
+      const cells = line.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(LISTED, ""));
+      return cells.some((cell, i) => {
+        const next = cells[i + 1] ?? "";
+        const pair = `${cell.replace(/[\s*_`~:]+$/, "")}: ${next}`;
+        return bad.test(cell) || (BAD_CELL.test(next) && bad.test(pair));
+      });
+    });
 
 /** `start` begins the lines that count, `pass` says if one passes, `bad` finds one that must not be. */
 type Rule = { start: RegExp; pass: (line: string) => boolean; wanted: string; bad: RegExp };
@@ -159,7 +178,7 @@ function result(text: string, name: string, rule: Rule, reasons: string[]): void
     // Also in a comment or in code: nothing hides a fail. The second copy, without the comments,
     // shows a fail that stands behind one on its line.
     const shown = text.replace(/<!--[\s\S]*?-->/g, "");
-    const bad = firstLine(`${text.replaceAll("<!--", " ")}\n${shown}`, rule.bad);
+    const bad = badLine(`${text.replaceAll("<!--", " ")}\n${shown}`, rule.bad);
     if (bad !== undefined) reasons.push(`${name} also says "${clean(bad, 60)}"`);
   }
 }
@@ -184,13 +203,15 @@ const REVIEWED: Rule = {
 const MERGED = /^(\S+) integrate (\S+) merged\b/;
 const NEXT = /^(\S+) next: /;
 
+/** The text of `log`, or nothing when it is not there or cannot be read. */
+type Log = string | null | undefined;
+
 /**
  * A result from before the last task came in, or from before `request.sh next` began this
  * milestone, says nothing about what would be published.
  */
-function stale(r: Request, names: string[], reasons: string[]): void {
-  const log = read(r, "log", reasons);
-  if (typeof log !== "string") return;
+function stale(r: Request, log: Log, names: string[], reasons: string[]): void {
+  if (typeof log !== "string" || names.length === 0) return;
   const lines = log.split(/\r?\n/);
   const last = (pattern: RegExp) =>
     lines.map((line) => pattern.exec(line)).findLast((found) => found !== null);
@@ -221,16 +242,20 @@ function stale(r: Request, names: string[], reasons: string[]): void {
   }
 }
 
-function verify(r: Request, reasons: string[]): void {
+/** A result that counts, whose "Commit:" line is still to be checked. */
+type Checked = { name: string; text: string };
+
+function verify(r: Request, log: Log, reasons: string[]): Checked[] {
   const text = read(r, "verify.md", reasons);
   if (text === null) reasons.push("verify.md is missing");
-  if (typeof text !== "string") return;
+  if (typeof text !== "string") return [];
   result(text, "verify.md", passLine("verify", "Verify: pass"), reasons);
-  stale(r, ["verify.md"], reasons);
+  stale(r, log, ["verify.md"], reasons);
+  return [{ name: "verify.md", text }];
 }
 
 /** The result with the highest run number, as a number: r10 is after r9. */
-function gate(r: Request, milestone: string, reasons: string[]): void {
+function gate(r: Request, milestone: string, log: Log, reasons: string[]): Checked[] {
   const prefix = `gate-${milestone}-result`;
   const run = new RegExp(`^${prefix}-r([0-9]+)\\.md$`);
   let names: string[];
@@ -238,23 +263,25 @@ function gate(r: Request, milestone: string, reasons: string[]): void {
     names = readdirSync(r.dir);
   } catch {
     reasons.push("the request folder cannot be listed");
-    return;
+    return [];
   }
   const results: { name: string; k: number }[] = [];
   for (const name of names.sort()) {
-    if (!name.startsWith(prefix) || !name.endsWith(".md")) continue;
+    // Capitals too: "Gate-M1-result-r2.md" may not be passed over.
+    const lower = name.toLowerCase();
+    if (!lower.startsWith(prefix.toLowerCase()) || !lower.endsWith(".md")) continue;
     const k = run.exec(name)?.[1];
     if (k === undefined) reasons.push(`${clean(name, 60)} is not named ${prefix}-r<k>.md`);
     else results.push({ name, k: Number(k) });
   }
   if (results.length === 0) {
     reasons.push(`${prefix}-r<k>.md is missing`);
-    return;
+    return [];
   }
   const highest = Math.max(...results.map((found) => found.k));
   // Any milestone's line: a fail of another one in this file is no pass.
   const rule = passLine("gate\\s+m[0-9]+", `Gate ${milestone}: pass`);
-  const counted: string[] = [];
+  const counted: Checked[] = [];
   // All of them, should two names carry the same number.
   for (const { name, k } of results) {
     if (k !== highest) continue;
@@ -262,10 +289,16 @@ function gate(r: Request, milestone: string, reasons: string[]): void {
     if (text === null) reasons.push(`${name} cannot be read`);
     else if (text !== undefined) {
       result(text, name, rule, reasons);
-      counted.push(name);
+      counted.push({ name, text });
     }
   }
-  stale(r, counted, reasons);
+  stale(
+    r,
+    log,
+    counted.map((found) => found.name),
+    reasons,
+  );
+  return counted;
 }
 
 function walk(r: Request, reasons: string[]): void {
@@ -277,14 +310,25 @@ function walk(r: Request, reasons: string[]): void {
 
 const REVIEW = /^request-([a-z][a-z0-9-]*)-r([0-9]+)\.md$/;
 
-/** The newest whole-request review of each kind must approve. Task reviews are not looked at. */
-function reviews(r: Request, reasons: string[]): void {
-  let names: string[];
+/** The whole-request reviews a kind cannot do without: one of these names. */
+const NEEDED: Record<string, string[]> = {
+  security: ["security"],
+  "infra-deploy": ["infra", "infra-deploy"],
+};
+
+/**
+ * The newest whole-request review of each sort must approve and be newer than the work. Task
+ * reviews are not looked at.
+ */
+function reviews(r: Request, log: Log, reasons: string[]): void {
+  let names: string[] = [];
   try {
     names = readdirSync(join(r.dir, "reviews"));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") reasons.push("reviews/ cannot be read");
-    return;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      reasons.push("reviews/ cannot be read");
+      return;
+    }
   }
   const found: { name: string; kind: string; k: number }[] = [];
   for (const name of names.sort()) {
@@ -294,47 +338,171 @@ function reviews(r: Request, reasons: string[]): void {
       reasons.push(`reviews/${clean(name, 60)} is not named request-<kind>-r<k>.md`);
     } else found.push({ name: `reviews/${name}`, kind, k: Number(k) });
   }
+  const needed = NEEDED[r.kind];
+  if (needed !== undefined && !found.some((review) => needed.includes(review.kind))) {
+    reasons.push(`reviews/request-${needed[0]}-r<k>.md is missing`);
+  }
+  const newest: string[] = [];
+  const unsaid = new Set(reasons);
   for (const { name, kind, k } of found) {
     // All of the highest number, should two names carry it.
     if (found.some((other) => other.kind === kind && other.k > k)) continue;
     const text = read(r, name, reasons);
     if (text === null) reasons.push(`${name} cannot be read`);
-    else if (text !== undefined) result(text, name, REVIEWED, reasons);
-  }
-}
-
-/** The text without its fenced blocks. A fence that is not closed hides only when asked not to. */
-function withoutFences(text: string, keepUnclosed: boolean): string {
-  const out: string[] = [];
-  let fence = "";
-  let held: string[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (fence === "") {
-      const open = /^\s*(`{3,}(?=[^`]*$)|~{3,})/.exec(line)?.[1];
-      if (open === undefined) out.push(line);
-      else {
-        fence = open;
-        held = [line];
-      }
-      continue;
+    else if (text !== undefined) {
+      result(text, name, REVIEWED, reasons);
+      newest.push(name);
     }
-    held.push(line);
-    const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
-    if (close !== undefined && close[0] === fence[0] && close.length >= fence.length) fence = "";
   }
-  if (fence !== "" && keepUnclosed) out.push(...held);
-  return out.join("\n");
+  // What is wrong with `log` itself was said already, for the result.
+  const late: string[] = [];
+  stale(r, log, newest, late);
+  reasons.push(...late.filter((reason) => !unsaid.has(reason)));
 }
 
-/** The text without its fenced blocks and inline code. */
-const outsideCode = (text: string) =>
-  withoutFences(text, true).replace(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g, " ");
+/** The branch a pull request goes into, as this computer last saw it. */
+async function baseRef(ctx: Ctx): Promise<string> {
+  const origin = await gitRead(ctx, "remote get-url", "origin");
+  return origin.code === 0 ? "refs/remotes/origin/main" : "refs/heads/main";
+}
 
-/** The first "<...>" with a space or a bar inside. It may run over a line, not over a blank one. */
-const templateSlot = (text: string) =>
-  [...text.matchAll(/<(?![\s!])[^<>]*>/g)]
-    .map((found) => found[0])
-    .find((slot) => /[ |\n]/.test(slot) && !/\n[ \t]*\n/.test(slot));
+const shortName = (ref: string) => ref.replace(/^refs\/(?:heads|remotes)\//, "");
+
+/** Git is asked, not `log`: a request taken over from another computer has no such lines there. */
+async function onBranch(ctx: Ctx, r: Request, merged: string[], reasons: string[]): Promise<void> {
+  if (merged.length === 0) return;
+  const base = await baseRef(ctx);
+  const range = `${base}..refs/heads/build/${r.id}`;
+  const list = await gitRead(ctx, "rev-list", "--format=%s", range);
+  if (list.code !== 0) {
+    reasons.push(`git cannot list the commits of build/${r.id} beyond ${shortName(base)}`);
+    return;
+  }
+  const subjects = list.out.split("\n").filter((line) => !/^commit [0-9a-f]{40,64}$/.test(line));
+  for (const task of merged) {
+    if (subjects.some((subject) => subject.endsWith(`[${task}]`))) continue;
+    const named = clean(task, 20);
+    reasons.push(
+      `task ${named} is merged in board.md, but no commit on build/${r.id} ends in [${named}]`,
+    );
+  }
+}
+
+const COMMIT_START = /^commit[\s*_`~]*:/i;
+const COMMIT_LINE = /^Commit: ([0-9a-fA-F]{40})$/;
+const WANTED_COMMIT = '"Commit: <40 hex digits>"';
+const short = (sha: string) => sha.slice(0, 12);
+
+/** The commit a result names, or null with the reason why there is none. */
+function namedCommit({ name, text }: Checked, reasons: string[]): string | null {
+  const line = firstLine(readable(text), COMMIT_START);
+  if (line === undefined) {
+    reasons.push(`${name} has no ${WANTED_COMMIT} line`);
+    return null;
+  }
+  const sha = COMMIT_LINE.exec(line)?.[1];
+  if (sha === undefined) reasons.push(`${name} says "${clean(line, 60)}", not ${WANTED_COMMIT}`);
+  return sha?.toLowerCase() ?? null;
+}
+
+/** The one file that request.sh rebuilds in a merge of main. */
+const LOCKFILE = "pnpm-lock.yaml";
+const CONFLICTED = /^[0-7]{6} [0-9a-f]+ [123]\t(.*)$/;
+
+/**
+ * Whether the merge holds what git itself makes of its two parents. Only the lockfile may differ,
+ * or be in conflict. Null when it holds more, or when git cannot say.
+ */
+async function cleanMerge(ctx: Ctx, merge: string, first: string, second: string) {
+  const made = await gitRead(ctx, "merge-tree", "--write-tree", first, second);
+  // 1 is a conflict: then git names the files, up to the first empty line.
+  if (made.code !== 0 && made.code !== 1) return null;
+  const [tree = "", ...rest] = made.out.split("\n");
+  if (!/^[0-9a-f]{40}$/.test(tree)) return null;
+  if (made.code === 1) {
+    const files = rest.slice(0, rest.indexOf("")).map((line) => CONFLICTED.exec(line)?.[1]);
+    if (files.length === 0 || files.some((file) => file !== LOCKFILE)) return null;
+  }
+  const real = await gitRead(ctx, "rev-parse", "-q", "--verify", `${merge}^{tree}`);
+  if (real.code !== 0) return null;
+  if (real.out.trim() === tree) return { lockfile: false };
+  const differs = await gitRead(
+    ctx,
+    "diff-tree",
+    "-r",
+    "--name-only",
+    "--no-renames",
+    "--ignore-submodules=none",
+    tree,
+    real.out.trim(),
+  );
+  const files = differs.out.split("\n").filter((line) => line !== "");
+  // Trees that differ and no name means that git did not say what differs.
+  const only = files.length > 0 && files.every((file) => file === LOCKFILE);
+  return differs.code === 0 && only ? { lockfile: true } : null;
+}
+
+/** What came in after the checked commit: nothing, or merges of main. */
+type Since = { merged: boolean; lockfile: boolean };
+
+/**
+ * The commit that was checked must be HEAD, or HEAD must follow from it by clean merges of main
+ * only, which request.sh makes itself.
+ */
+async function sinceChecked(
+  ctx: Ctx,
+  found: Checked,
+  base: string,
+  reasons: string[],
+): Promise<Since> {
+  const since: Since = { merged: false, lockfile: false };
+  const sha = namedCommit(found, reasons);
+  if (sha === null) return since;
+  const { name } = found;
+  const refuse = (why: string) => {
+    reasons.push(why);
+    return since;
+  };
+  const known = await gitRead(ctx, "rev-parse", "-q", "--verify", `${sha}^{commit}`);
+  if (known.code !== 0) return refuse(`${name} checked ${short(sha)}, which git does not know`);
+  const head = (await gitRead(ctx, "rev-parse", "-q", "--verify", "HEAD")).out.trim();
+  if (head === sha) return since;
+  const notInHead = `${name} checked ${short(sha)}, which is not in HEAD`;
+  /** Whether git says that `to` holds nothing that `from` lacks. */
+  const nothing = async (from: string, to: string) => {
+    const list = await gitRead(ctx, "rev-list", "--max-count=1", `${from}..${to}`);
+    return list.code === 0 && list.out === "";
+  };
+  if (!(await nothing(head, sha))) return refuse(notInHead);
+  const list = await gitRead(ctx, "rev-list", "--first-parent", "--parents", `${sha}..${head}`);
+  if (list.code !== 0) return refuse(notInHead);
+  const parents = new Map(
+    list.out.split("\n").map((line) => {
+      const [commit = "", ...rest] = line.split(" ");
+      return [commit, rest] as const;
+    }),
+  );
+  // Down the first parents, from HEAD to the checked commit.
+  for (let at = head; at !== sha; ) {
+    const [first, second, ...more] = parents.get(at) ?? [];
+    if (first === undefined) return refuse(notInHead);
+    if (second === undefined) {
+      return refuse(`commit ${short(at)} was made after ${name} checked ${short(sha)}`);
+    }
+    const clean =
+      more.length === 0 && (await nothing(base, second))
+        ? await cleanMerge(ctx, at, first, second)
+        : null;
+    if (clean === null) {
+      const merge = `merge ${short(at)} after ${name} checked ${short(sha)}`;
+      return refuse(`${merge} holds more than a clean merge of main: run Verify again`);
+    }
+    since.merged = true;
+    since.lockfile ||= clean.lockfile;
+    at = first;
+  }
+  return since;
+}
 
 /** Returns the text that was checked: it, and not the file, is what GitHub gets. */
 function body(r: Request, reasons: string[]): string {
@@ -366,23 +534,37 @@ function body(r: Request, reasons: string[]): string {
 async function missing(ctx: Ctx, r: Request, milestone: string | undefined) {
   const reasons: string[] = [];
   const branch = (await gitRead(ctx, "symbolic-ref", "-q", "HEAD")).out.trim();
-  if (branch !== `refs/heads/build/${r.id}`) reasons.push(`build/${r.id} is not checked out`);
+  const checkedOut = branch === `refs/heads/build/${r.id}`;
+  if (!checkedOut) reasons.push(`build/${r.id} is not checked out`);
   const status = await gitRead(ctx, "status", "--porcelain");
   if (status.code !== 0) throw new Failure(`git status failed: ${clean(status.err.trim(), 120)}`);
   if (status.out.trim() !== "") reasons.push("there is uncommitted work");
   if (!isOpen(r)) reasons.push(`the request is closed: its status is ${r.status}`);
   if (!KINDS.includes(r.kind)) reasons.push("meta has no known kind");
   if (r.kind === "spike") reasons.push("a spike ends with: devflow finish ID --no-pr");
+  const log = read(r, "log", reasons);
+  if (log === null) reasons.push("log is missing");
+  let checked: Checked[] = [];
   if (!SIZES.includes(r.size)) reasons.push("meta has no known size");
-  else if (r.size === "large") gate(r, milestone as string, reasons);
+  else if (r.size === "large") checked = gate(r, milestone as string, log, reasons);
   else {
-    tasks(r, reasons);
-    verify(r, reasons);
+    await onBranch(ctx, r, tasks(r, reasons), reasons);
+    checked = verify(r, log, reasons);
+  }
+  const since: Since = { merged: false, lockfile: false };
+  // With another branch checked out there is no HEAD to compare with, and that is a reason already.
+  if (checkedOut && checked.length > 0) {
+    const base = await baseRef(ctx);
+    for (const found of checked) {
+      const one = await sinceChecked(ctx, found, base, reasons);
+      since.merged ||= one.merged;
+      since.lockfile ||= one.lockfile;
+    }
   }
   walk(r, reasons);
-  reviews(r, reasons);
+  reviews(r, log, reasons);
   const text = body(r, reasons);
-  return { reasons, text };
+  return { reasons, text, since };
 }
 
 function noteWaiting(ctx: Ctx, r: Request): void {
@@ -492,9 +674,13 @@ export const command: Command = {
     if ((r.size === "small" || r.size === "medium") && asked.milestone !== undefined) {
       throw new UsageError("--milestone is for a large request");
     }
-    const { reasons, text } = await missing(ctx, r, asked.milestone);
+    const { reasons, text, since } = await missing(ctx, r, asked.milestone);
     const [first] = reasons;
     if (first !== undefined) throw new Refusal(`${r.id} is not ready: ${first}`, reasons);
+    if (since.merged) {
+      const also = since.lockfile ? `; ${LOCKFILE} differs from a plain merge` : "";
+      ctx.err(`note: main was merged in after Verify and only the check ran on it${also}`);
+    }
     noteWaiting(ctx, r);
     if (asked.title === undefined) return ok(ctx, r.id, "is ready to publish");
     await noteShared(ctx, r.id);

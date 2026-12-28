@@ -13,6 +13,9 @@ export const GIT_READS = [
   "symbolic-ref",
   "worktree list",
   "remote get-url",
+  "rev-list",
+  "merge-tree",
+  "diff-tree",
 ] as const;
 export const STEPS = ["overlap", "new", "pr", "next", "close"] as const;
 
@@ -63,12 +66,37 @@ const readsRef = (args: string[]) =>
   args.every((a) => !a.startsWith("-") || REF_OPTIONS.has(a)) &&
   args.filter((a) => !a.startsWith("-")).length === 1;
 
+/** `rev-list` has many options. Only these are let through, spelled in full. */
+const LIST_OPTIONS = new Set(["--first-parent", "--parents", "--max-count=1", "--format=%s"]);
+const listsOnly = (args: string[]) => args.every((a) => !a.startsWith("-") || LIST_OPTIONS.has(a));
+
+/**
+ * `merge-tree` and `diff-tree` only in one form each: these options and two full commit ids.
+ * `merge-tree --write-tree` writes loose objects, but no ref, index or file.
+ */
+const PAIRS: Partial<Record<(typeof GIT_READS)[number], string[]>> = {
+  "merge-tree": ["--write-tree"],
+  // Without the last one, a committed .gitmodules can hide a submodule.
+  "diff-tree": ["-r", "--name-only", "--no-renames", "--ignore-submodules=none"],
+};
+const ofTwo = (options: string[], args: string[]) =>
+  args.length === options.length + 2 &&
+  options.every((option, i) => args[i] === option) &&
+  args.slice(options.length).every((id) => /^[0-9a-f]{40}$/.test(id));
+
 export async function gitRead(ctx: Ctx, what: GitRead, ...args: string[]): Promise<Ran> {
-  if (!GIT_READS.includes(what) || (what === "symbolic-ref" && !readsRef(args))) {
+  const pair = PAIRS[what];
+  const refused =
+    (what === "symbolic-ref" && !readsRef(args)) ||
+    (what === "rev-list" && !listsOnly(args)) ||
+    (pair !== undefined && !ofTwo(pair, args));
+  if (!GIT_READS.includes(what) || refused) {
     throw new Failure("this git command is not one that only reads");
   }
-  // No optional locks: `status` would otherwise write the index.
-  return start(ctx, "git", ["--no-optional-locks", ...what.split(" "), ...args]);
+  // No optional locks: `status` would otherwise write the index. No replace objects: a replace ref
+  // shows another commit here than the one that is pushed.
+  const flags = ["--no-optional-locks", "--no-replace-objects"];
+  return start(ctx, "git", [...flags, ...what.split(" "), ...args]);
 }
 
 export async function ghSignedIn(ctx: Ctx): Promise<boolean> {

@@ -213,9 +213,10 @@ export async function readyRequest(p: Project, files: Record<string, string> = {
   put(p.cwd, { "a.txt": "a\n" });
   await p.git("add", "a.txt");
   await p.git("commit", "-q", "-m", "feat(web): add a [T1]");
+  const head = await p.git("rev-parse", "HEAD");
   put(p.request(DEMO), {
     "board.md": `# Board: ${DEMO}\n\n| Task | Title | Group | Status | Rounds | Branch |\n|---|---|---|---|---|---|\n| T1 | add a | G1 | merged | 1 | task-a |\n`,
-    "verify.md": "## Summary\nVerify: pass\n",
+    "verify.md": `## Summary\nVerify: pass\nCommit: ${head}\n`,
     "pr.md": `## Summary\nAdds a.\n\nRequest: ${DEMO}\n`,
     "follow-ups.md": "- [web] a made-up follow-up\n",
     issue: "ACME-14\n",

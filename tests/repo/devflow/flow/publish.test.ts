@@ -2,6 +2,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -12,7 +13,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TITLE } from "../../../../scripts/devflow/flow/publish.ts";
-import { cleanup, DEMO, KEY, PR_URL, put, readyRequest, type Sandbox, sandbox } from "./helpers.ts";
+import {
+  cleanup,
+  DEMO,
+  exec,
+  KEY,
+  PR_URL,
+  put,
+  readyRequest,
+  type Sandbox,
+  sandbox,
+} from "./helpers.ts";
 
 vi.setConfig({ testTimeout: 180_000 });
 afterEach(cleanup);
@@ -44,23 +55,40 @@ const FILES: Record<string, string> = {
   "board.md": BOARD(ROW("T1", "merged")),
   "verify.md": "## Summary\nVerify: pass\n",
   "pr.md": PR(),
+  log: "2026-01-05T08:00:00Z new\n",
 };
+/** The files that must name the commit they checked. */
+const CHECKED = /^(?:verify|gate-.*)\.md$/i;
+const COMMIT = (sha: string) => `Commit: ${sha}\n`;
 
 /** A ready small request written by hand on its branch, with a request.sh that only records. */
 async function project(
   files: Files = {},
   meta: Record<string, string> = {},
-  o: { linear?: boolean } = {},
+  o: { linear?: boolean; origin?: boolean } = {},
 ) {
   const s = await sandbox({ stubRequest: true, ...o });
   await s.git("switch", "-q", "-c", `build/${DEMO}`);
-  const all = Object.entries({ ...FILES, ...files }).flatMap(([name, text]) =>
-    text === null ? [] : [[name, text]],
-  );
+  for (const task of ["T1", "T3"]) {
+    await s.git("commit", "-q", "--allow-empty", "-m", `feat(web): add a [${task}]`);
+  }
+  const head = await s.git("rev-parse", "HEAD");
+  // A file that says nothing of a commit gets the line for HEAD, above all that it says.
+  const all = Object.entries({ ...FILES, ...files }).flatMap(([name, text]) => {
+    if (text === null) return [];
+    const stamp = CHECKED.test(name) && !/commit:/i.test(text);
+    return [[name, stamp ? `${COMMIT(head)}${text}` : text]];
+  });
   s.writeRequest(DEMO, meta, Object.fromEntries(all));
   s.answers("pr", { out: `RESULT ${DEMO} PR_OPEN ${PR_URL}\n` });
   s.answers("overlap", { out: "RESULT overlap OK branches=0 shared=0\n" });
   return s;
+}
+
+/** Writes verify.md as a Verify of what HEAD is now would. */
+async function verifyHead(s: Sandbox) {
+  const head = await s.git("rev-parse", "HEAD");
+  put(s.request(DEMO), { "verify.md": `${FILES["verify.md"]}${COMMIT(head)}` });
 }
 
 /** Refused for exactly these reasons, and nothing was asked of request.sh or gh. */
@@ -516,8 +544,8 @@ describe("publish --check: each reason on its own", () => {
 describe("publish --check: a Verify older than the last merged task", () => {
   const MERGE = (time: string, task: string) => `${time} integrate ${task} merged abc123\n`;
   const LOG = `${MERGE("2026-01-05T10:00:00Z", "T1")}${MERGE("2026-01-05T12:00:00Z", "T2")}2026-01-05T13:00:00Z integrate T3 check_skipped abc\n`;
-  async function dated(time: string, log: string | null = LOG) {
-    const s = await project(log === null ? {} : { log });
+  async function dated(time: string, log: string = LOG) {
+    const s = await project({ log });
     const at = new Date(time);
     utimesSync(join(s.request(DEMO), "verify.md"), at, at);
     return s;
@@ -532,7 +560,6 @@ describe("publish --check: a Verify older than the last merged task", () => {
   it.each([
     ["written after it", "2026-01-05T12:00:01Z", LOG],
     ["written in the same second", "2026-01-05T12:00:00Z", LOG],
-    ["of a request without a log", "2020-01-01T00:00:00Z", null],
     [
       "of a request whose log has no merged task",
       "2020-01-01T00:00:00Z",
@@ -548,7 +575,7 @@ describe("publish --check: a Verify older than the last merged task", () => {
   });
 
   it("refuses when the log cannot be read", async () => {
-    const s = await project();
+    const s = await project({ log: null });
     mkdirSync(join(s.request(DEMO), "log"));
     await expectNotReady(s, ["log cannot be read"]);
   });
@@ -736,7 +763,10 @@ describe("publish --check: a gate older than the work", () => {
   });
 
   it("refuses when the log cannot be read", async () => {
-    const s = await project({ "gate-M1-result-r1.md": "Gate M1: pass\n" }, { size: "large" });
+    const s = await project(
+      { "gate-M1-result-r1.md": "Gate M1: pass\n", log: null },
+      { size: "large" },
+    );
     mkdirSync(join(s.request(DEMO), "log"));
     await expectNotReady(s, ["log cannot be read"], M1);
   });
@@ -969,6 +999,7 @@ describe("publish: the text that GitHub gets", () => {
       ].join("\n"),
     });
     await s.git("commit", "-q", "-a", "-m", "chore: a request.sh that looks");
+    await verifyHead(s);
     const run = await s.run(PUBLISH);
     expect(run.out, run.err).toBe(`${PR_OK}\n`);
     const [folder, file, ...text] = readFileSync(seen, "utf8").split("\n");
@@ -1345,5 +1376,884 @@ describe("publish from start to end, with the real request.sh", () => {
     rmSync(join(s.request(DEMO), "verify.md"));
     const run = await s.run(CHECK);
     expect(run.out).toBe(`REFUSED ${DEMO} is not ready: verify.md is missing\n`);
+  });
+});
+
+/** The reason for a merge after the checked commit that is not excused. */
+const MORE = (merged: string, was: string, name = "verify.md") =>
+  `merge ${merged.slice(0, 12)} after ${name} checked ${was.slice(0, 12)} holds more than a clean merge of main: run Verify again`;
+
+describe("publish --check: the commit that was checked", () => {
+  const UNKNOWN = "0123456789abcdef0123456789abcdef01234567";
+  const short = (sha: string) => sha.slice(0, 12);
+  const NOTE = "note: main was merged in after Verify and only the check ran on it\n";
+  const NO_LINE = 'verify.md has no "Commit: <40 hex digits>" line';
+  const head = (s: Sandbox) => s.git("rev-parse", "HEAD");
+  const verified = (s: Sandbox, lines: string) =>
+    put(s.request(DEMO), { "verify.md": `## Summary\nVerify: pass\n${lines}` });
+  const commit = async (s: Sandbox, subject: string) => {
+    await s.git("commit", "-q", "--allow-empty", "-m", subject);
+    return head(s);
+  };
+  /** A new commit on main, on origin too unless `local`; leaves the request branch checked out. */
+  async function mainMoves(s: Sandbox, o: { local?: boolean } = {}) {
+    await s.git("switch", "-q", "main");
+    const sha = await commit(s, "feat: theirs");
+    if (!o.local) await s.git("push", "-q", "origin", "main");
+    await s.git("switch", "-q", `build/${DEMO}`);
+    return sha;
+  }
+  const merge = async (s: Sandbox, ...what: string[]) => {
+    await s.git("merge", "-q", "--no-ff", "--no-edit", ...what);
+    return head(s);
+  };
+  const readyWithNote = async (s: Sandbox) =>
+    expect(await s.run(CHECK)).toEqual({ code: 0, out: READY, err: NOTE });
+
+  it("is ready without a note when the commit is HEAD (control)", async () => {
+    const s = await project();
+    verified(s, COMMIT(await head(s)));
+    await expectReady(s);
+  });
+
+  it.each([
+    ["no line", () => ""],
+    ["a line in a comment only", (sha: string) => `<!--\n${COMMIT(sha)}-->\n`],
+    ["a line in a fence only", (sha: string) => `\`\`\`\n${COMMIT(sha)}\`\`\`\n`],
+    ["a line in an indented block only", (sha: string) => `\n    ${COMMIT(sha)}`],
+  ])("refuses a verify.md with %s", async (_, text) => {
+    const s = await project();
+    verified(s, text(await head(s)));
+    await expectNotReady(s, [NO_LINE]);
+  });
+
+  it.each([
+    ["39 digits", "Commit: 0123456789abcdef0123456789abcdef0123456"],
+    ["41 digits", "Commit: 0123456789abcdef0123456789abcdef012345678"],
+    ["a letter that is no digit", "Commit: g123456789abcdef0123456789abcdef01234567"],
+    ["a short id", "Commit: 0123456"],
+    ["words after it", `Commit: ${UNKNOWN} and more`],
+    ["marks around it", `Commit: \`${UNKNOWN}\``],
+  ])("refuses a line with %s", async (_, line) => {
+    const s = await project();
+    verified(s, `${line}\n`);
+    const [reason] = (await s.run(CHECK)).err.split("\n");
+    expect(reason).toMatch(/^verify\.md says "Commit: .*, not "Commit: <40 hex digits>"$/);
+  });
+
+  it("takes the first line: a good one below a bad one does not help", async () => {
+    const s = await project();
+    verified(s, `Commit: later\n${COMMIT(await head(s))}`);
+    await expectNotReady(s, ['verify.md says "Commit: later", not "Commit: <40 hex digits>"']);
+  });
+
+  it("takes the first line: a bad one below a good one does not count", async () => {
+    const s = await project();
+    verified(s, `${COMMIT(await head(s))}${COMMIT(UNKNOWN)}`);
+    await expectReady(s);
+  });
+
+  it("refuses a commit that git does not know", async () => {
+    const s = await project();
+    verified(s, COMMIT(UNKNOWN));
+    await expectNotReady(s, [`verify.md checked ${short(UNKNOWN)}, which git does not know`]);
+  });
+
+  it("refuses a commit made after Verify", async () => {
+    const s = await project();
+    const was = await head(s);
+    const after = await commit(s, "fix: after Verify");
+    await expectNotReady(s, [
+      `commit ${short(after)} was made after verify.md checked ${short(was)}`,
+    ]);
+  });
+
+  it("refuses when HEAD was moved back behind the checked commit", async () => {
+    const s = await project();
+    const was = await head(s);
+    await s.git("reset", "-q", "--hard", "HEAD~1");
+    await expectNotReady(s, [`verify.md checked ${short(was)}, which is not in HEAD`]);
+  });
+
+  it("refuses a commit of a branch that is not in HEAD", async () => {
+    const s = await project();
+    await s.git("switch", "-q", "-c", "aside");
+    const aside = await commit(s, "feat: aside");
+    await s.git("switch", "-q", `build/${DEMO}`);
+    verified(s, COMMIT(aside));
+    await expectNotReady(s, [`verify.md checked ${short(aside)}, which is not in HEAD`]);
+  });
+
+  it("says not in HEAD when both sides went on after their common commit", async () => {
+    const s = await project();
+    await s.git("switch", "-q", "-c", "aside");
+    const aside = await commit(s, "feat: aside");
+    await s.git("switch", "-q", `build/${DEMO}`);
+    await commit(s, "fix: here");
+    verified(s, COMMIT(aside));
+    await expectNotReady(s, [`verify.md checked ${short(aside)}, which is not in HEAD`]);
+  });
+
+  it("is ready with one note after one or two merges of origin/main", async () => {
+    const s = await project();
+    await mainMoves(s);
+    await merge(s, "origin/main");
+    await readyWithNote(s);
+    await mainMoves(s);
+    await merge(s, "origin/main");
+    await readyWithNote(s);
+  });
+
+  it("refuses a commit made after a merge of main", async () => {
+    const s = await project();
+    const was = await head(s);
+    await mainMoves(s);
+    await merge(s, "origin/main");
+    const after = await commit(s, "fix: after the merge");
+    await expectNotReady(s, [
+      `commit ${short(after)} was made after verify.md checked ${short(was)}`,
+    ]);
+  });
+
+  const BRINGS = (merged: string, was: string) => MORE(merged, was);
+
+  it("refuses a merge of a branch that is not main", async () => {
+    const s = await project();
+    const was = await head(s);
+    await s.git("switch", "-q", "-c", "aside", "main");
+    await commit(s, "feat: aside");
+    await s.git("switch", "-q", `build/${DEMO}`);
+    const merged = await merge(s, "aside");
+    await expectNotReady(s, [BRINGS(merged, was)]);
+  });
+
+  it("refuses a merge of main and another branch at once", async () => {
+    const s = await project();
+    const was = await head(s);
+    await s.git("switch", "-q", "-c", "aside", "main");
+    await commit(s, "feat: aside");
+    await s.git("switch", "-q", `build/${DEMO}`);
+    await mainMoves(s);
+    const merged = await merge(s, "origin/main", "aside");
+    await expectNotReady(s, [BRINGS(merged, was)]);
+  });
+
+  it("refuses a merge of a main commit that origin does not have", async () => {
+    const s = await project();
+    const was = await head(s);
+    await mainMoves(s, { local: true });
+    const merged = await merge(s, "main");
+    await expectNotReady(s, [BRINGS(merged, was)]);
+  });
+
+  it("goes by main when there is no origin", async () => {
+    const s = await project({}, {}, { origin: false });
+    await mainMoves(s, { local: true });
+    await merge(s, "main");
+    await readyWithNote(s);
+  });
+
+  it("asks the gate of a large request for the line too", async () => {
+    const s = await project({ "gate-M1-result-r1.md": "Gate M1: pass\n" }, { size: "large" });
+    const args = [...CHECK, "--milestone", "M1"];
+    await expectReady(s, args);
+    put(s.request(DEMO), { "gate-M1-result-r1.md": "Gate M1: pass\n" });
+    await expectNotReady(s, ['gate-M1-result-r1.md has no "Commit: <40 hex digits>" line'], args);
+  });
+});
+
+describe("publish --check: tasks that board.md calls merged", () => {
+  const two = { "board.md": BOARD(ROW("T1", "merged"), ROW("T2", "merged")) };
+  const MISSING = `task T2 is merged in board.md, but no commit on build/${DEMO} ends in [T2]`;
+  /** A project with one more commit, and a Verify of it. */
+  async function withCommit(subject: string, body = "", o: { origin?: boolean } = {}) {
+    const s = await project(two, {}, o);
+    await s.git("commit", "-q", "--allow-empty", "-m", subject, ...(body ? ["-m", body] : []));
+    await verifyHead(s);
+    return s;
+  }
+
+  it("is ready when each has a commit whose subject ends in its id (control)", async () => {
+    await expectReady(await withCommit("feat: b [T2]"));
+  });
+
+  it.each([
+    ["no commit names it", "feat: b", ""],
+    ["the id is not at the end", "feat: [T2] b", ""],
+    ["only the body names it", "feat: b", "for [T2]"],
+    ["only a longer id is there", "feat: b [T22]", ""],
+  ])("refuses a task when %s", async (_, subject, body) => {
+    await expectNotReady(await withCommit(subject, body), [MISSING]);
+  });
+
+  it.each([true, false])("does not take a commit that main has (origin: %s)", async (origin) => {
+    const s = await project(two, {}, { origin });
+    await s.git("switch", "-q", "main");
+    await s.git("commit", "-q", "--allow-empty", "-m", "feat: of another request [T2]");
+    if (origin) await s.git("push", "-q", "origin", "main");
+    await s.git("switch", "-q", `build/${DEMO}`);
+    await s.git("merge", "-q", "--no-ff", "--no-edit", "main");
+    await verifyHead(s);
+    await expectNotReady(s, [MISSING]);
+  });
+
+  it("is ready without an origin, going by main", async () => {
+    await expectReady(await withCommit("feat: b [T2]", "", { origin: false }));
+  });
+
+  it("finds a task id that board.md writes with marks", async () => {
+    await expectReady(await project({ "board.md": BOARD(ROW("**T1**", "merged")) }));
+  });
+
+  it("does not count a request as ready when the branch cannot be listed", async () => {
+    const s = await project();
+    await s.git("update-ref", "-d", "refs/remotes/origin/main");
+    await expectNotReady(s, [`git cannot list the commits of build/${DEMO} beyond origin/main`]);
+  });
+
+  it.each<[string, Files, Record<string, string>, string[]]>([
+    ["small", {}, {}, CHECK],
+    [
+      "large",
+      { "gate-M1-result-r1.md": "Gate M1: pass\n" },
+      { size: "large" },
+      [...CHECK, "--milestone", "M1"],
+    ],
+  ])("refuses a %s request without a log", async (_, files, meta, args) => {
+    await expectNotReady(await project({ ...files, log: null }, meta), ["log is missing"], args);
+  });
+});
+
+describe("publish --check: the reviews a kind needs, and their age", () => {
+  const APPROVE = "## Summary\n- Verdict: approve\n";
+  const MERGE = (time: string) => `${time} integrate T1 merged abc123\n`;
+  const NEXT = (time: string) => `${time} next: build/x restarted from origin/main; old tip abc\n`;
+  const SEC = "reviews/request-security-r<k>.md is missing";
+  const INFRA = "reviews/request-infra-r<k>.md is missing";
+
+  it.each([
+    ["security", {}, SEC],
+    ["security", { "reviews/request-infra-r1.md": APPROVE }, SEC],
+    ["security", { "reviews/T1-r1.md": APPROVE }, SEC],
+    ["infra-deploy", {}, INFRA],
+    ["infra-deploy", { "reviews/request-security-r1.md": APPROVE }, INFRA],
+  ])("refuses the kind %s with %j", async (kind, files, reason) => {
+    await expectNotReady(await project(files, { kind }), [reason]);
+  });
+
+  it.each([
+    ["security", "request-security-r1.md"],
+    ["infra-deploy", "request-infra-r1.md"],
+    ["infra-deploy", "request-infra-deploy-r1.md"],
+  ])("accepts the kind %s with %s", async (kind, name) => {
+    await expectReady(await project({ [`reviews/${name}`]: APPROVE }, { kind }));
+  });
+
+  it("says once that the log does not say when, with a result and a review", async () => {
+    const s = await project({
+      "reviews/request-security-r1.md": APPROVE,
+      log: MERGE("yesterday"),
+    });
+    await expectNotReady(s, ["log does not say when T1 was merged"]);
+  });
+
+  it("asks a large security request for a review too", async () => {
+    const s = await project(
+      { "gate-M1-result-r1.md": "Gate M1: pass\n" },
+      { size: "large", kind: "security" },
+    );
+    await expectNotReady(s, [SEC], [...CHECK, "--milestone", "M1"]);
+  });
+
+  async function dated(files: Record<string, string>, log: string, kind = "feat") {
+    const s = await project(
+      { ...Object.fromEntries(Object.keys(files).map((n) => [`reviews/${n}`, APPROVE])), log },
+      { kind },
+    );
+    for (const [name, time] of Object.entries(files)) {
+      utimesSync(join(s.request(DEMO), "reviews", name), new Date(time), new Date(time));
+    }
+    utimesSync(join(s.request(DEMO), "verify.md"), new Date("2027-01-01"), new Date("2027-01-01"));
+    return s;
+  }
+  const OLD = (name: string) => `reviews/${name} is older than the last merged task, T1`;
+
+  it.each(["security", "feat"])("refuses an approval of a %s request from before it", async (k) => {
+    const s = await dated(
+      { "request-security-r1.md": "2026-01-05T11:59:59Z" },
+      MERGE("2026-01-05T12:00:00Z"),
+      k,
+    );
+    await expectNotReady(s, [OLD("request-security-r1.md")]);
+  });
+
+  it("accepts one written after the merge, whatever older rounds there are", async () => {
+    await expectReady(
+      await dated(
+        {
+          "request-security-r1.md": "2026-01-05T09:00:00Z",
+          "request-security-r2.md": "2026-01-05T12:00:00Z",
+        },
+        MERGE("2026-01-05T12:00:00Z"),
+        "security",
+      ),
+    );
+  });
+
+  it("asks the newest of each sort to be new", async () => {
+    const s = await dated(
+      {
+        "request-infra-r1.md": "2026-01-05T09:00:00Z",
+        "request-security-r1.md": "2026-01-05T13:00:00Z",
+      },
+      MERGE("2026-01-05T12:00:00Z"),
+    );
+    await expectNotReady(s, [OLD("request-infra-r1.md")]);
+  });
+
+  it("refuses an approval from before the milestone began", async () => {
+    const s = await dated(
+      { "request-security-r1.md": "2026-01-05T11:00:00Z" },
+      NEXT("2026-01-05T12:00:00Z"),
+    );
+    await expectNotReady(s, [
+      "reviews/request-security-r1.md is older than the start of this milestone",
+    ]);
+  });
+});
+
+describe("publish --check: a fail in an odd form", () => {
+  const M1 = [...CHECK, "--milestone", "M1"];
+  const FORMS: [string, (line: string) => string][] = [
+    ["a numbered line", (line) => `1. ${line}`],
+    ["a number with a bracket", (line) => `2) ${line}`],
+    ["a numbered line in bold", (line) => `10. **${line}**`],
+    ["a number in a list", (line) => `- 3. ${line}`],
+    ["a table cell", (line) => `| M1 | ${line} | log |`],
+    ["a table cell in bold, without outer pipes", (line) => `M1 | **${line}**`],
+  ];
+  const OF = [
+    ["verify.md", "Verify: pass", "Verify: fail", {}, CHECK],
+    ["verify.md", "Verify: pass", "Verify: blocked", {}, CHECK],
+    ["gate-M1-result-r1.md", "Gate M1: pass", "Gate M1: fail", { size: "large" }, M1],
+    ["walk.md", "Product walk: pass", "Product walk: fail", {}, CHECK],
+    ["reviews/request-security-r1.md", "Verdict: approve", "Verdict: request_changes", {}, CHECK],
+    ["reviews/request-security-r1.md", "Verdict: approve", "Verdict: blocked", {}, CHECK],
+  ] as const;
+
+  describe.each(OF)("%s with %s, then %s", (name, pass, fail, meta, args) => {
+    it.each(FORMS)("refuses %s", async (_, form) => {
+      const s = await project({ [name]: `${pass}\n${form(fail)}\n` }, meta);
+      const run = await s.run([...args]);
+      expect(run.code, run.out + run.err).toBe(1);
+      expect(lines(run.err)).toEqual([expect.stringContaining(`${name} also says "`)]);
+      expect(run.err).toContain(fail);
+    });
+
+    it("accepts the same forms of a pass (control)", async () => {
+      const text = FORMS.map(([, form]) => form(pass)).join("\n");
+      await expectReady(await project({ [name]: `${pass}\n${text}\n` }, meta), [...args]);
+    });
+  });
+
+  it.each(["- ", "1. ", "* ", "2) "])("does not count a pass in a fence after %j", async (mark) => {
+    const s = await project({ "verify.md": `${mark}\`\`\`\n   Verify: pass\n   \`\`\`\n` });
+    await expectNotReady(s, ['verify.md has no "Verify: pass" line']);
+  });
+
+  it("counts a pass below a fence that opened on a list item and was closed", async () => {
+    await expectReady(await project({ "verify.md": "- ```sh\n  ls\n  ```\n\nVerify: pass\n" }));
+  });
+
+  it.each([
+    "Gate-M1-result-r2.md",
+    "gate-m1-result-r2.md",
+    "gate-M1-Result-r2.md",
+    "gate-M1-result-r2.MD",
+  ])("refuses %s beside a passed gate", async (name) => {
+    const s = await project(
+      { "gate-M1-result-r1.md": "Gate M1: pass\n", [name]: "Gate M1: fail\n" },
+      { size: "large" },
+    );
+    await expectNotReady(s, [`${name} is not named gate-M1-result-r<k>.md`], M1);
+  });
+
+  it("does not take approve.word for an approval", async () => {
+    const s = await project({ "reviews/request-security-r1.md": "Verdict: approve.word\n" });
+    await expectNotReady(s, [
+      'reviews/request-security-r1.md says "Verdict: approve.word", not "Verdict: approve"',
+    ]);
+  });
+});
+
+describe("publish: the private copy when the step throws", () => {
+  it("is removed, with its folder", async () => {
+    const s = await project();
+    rmSync(join(s.cwd, "scripts/team/request.sh"));
+    await s.git("commit", "-q", "-a", "-m", "chore: no request.sh");
+    await verifyHead(s);
+    const tmp = join(s.home, "tmp");
+    mkdirSync(tmp);
+    vi.stubEnv("TMPDIR", tmp);
+    try {
+      const run = await s.run(PUBLISH);
+      expect(run.out).toBe("REFUSED this project has no scripts/team/request.sh\n");
+      // Control: the copy is made under this folder.
+      expect(tmpdir()).toBe(tmp);
+      expect(readdirSync(tmp)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe("publish: a newer main merged by request.sh", () => {
+  const NOTE = "note: main was merged in after Verify and only the check ran on it\n";
+  const moveMain = async (s: Sandbox) => {
+    await s.git("switch", "-q", "main");
+    put(s.cwd, { "b.txt": `${await s.git("rev-parse", "HEAD")}\n` });
+    await s.git("add", "b.txt");
+    await s.git("commit", "-q", "-m", "feat: theirs");
+    await s.git("push", "-q", "origin", "main");
+    await s.git("switch", "-q", `build/${DEMO}`);
+  };
+
+  it.each(["publish", "sync"])("stays ready after %s merged it", async (who) => {
+    const s = await sandbox();
+    await readyRequest(s, { issue: "" });
+    await s.git("switch", "-q", `build/${DEMO}`);
+    const verified = await s.git("rev-parse", "HEAD");
+    await moveMain(s);
+    if (who === "publish") {
+      const first = await s.run(PUBLISH);
+      expect(first.out, first.err).toBe(`${PR_OK}\n`);
+      s.prView("OPEN");
+    } else {
+      const synced = await s.team("sync", DEMO);
+      expect(synced.out, synced.err).toContain(`RESULT ${DEMO} SYNCED`);
+    }
+    // Control: request.sh did make a merge commit.
+    expect(await s.git("rev-parse", "HEAD^1")).toBe(verified);
+    const again = await s.run(PUBLISH);
+    expect(again.out, again.err).toBe(`${PR_OK}\n`);
+    expect(again.err).toContain(NOTE);
+  });
+
+  it("refuses the gate of a milestone after request.sh next", async () => {
+    const s = await sandbox();
+    await s.team("new", "demo", "--size", "large");
+    put(s.cwd, { "a.txt": "a\n" });
+    await s.git("add", "a.txt");
+    await s.git("commit", "-q", "-m", "feat(web): add a [T1]");
+    const old = await s.git("rev-parse", "HEAD");
+    put(s.request(DEMO), {
+      "gate-M1-result-r1.md": `Gate M1: pass\n${COMMIT(old)}`,
+      "pr.md": PR(),
+    });
+    const args = [...CHECK, "--milestone", "M1"];
+    await expectReady(s, args);
+    // The squash merge of the pull request, as GitHub makes it.
+    await s.git("switch", "-q", "main");
+    await s.git("merge", "-q", "--squash", `build/${DEMO}`);
+    await s.git("commit", "-q", "-m", "feat: milestone one");
+    await s.git("push", "-q", "origin", "main");
+    await s.git("switch", "-q", `build/${DEMO}`);
+    s.prView("MERGED", old);
+    const next = await s.team("next", DEMO);
+    expect(next.out, next.err).toContain(`RESULT ${DEMO} NEXT_READY`);
+    const run = await s.run(args);
+    expect(run.code).toBe(1);
+    expect(run.err).toContain(
+      `gate-M1-result-r1.md checked ${old.slice(0, 12)}, which is not in HEAD\n`,
+    );
+  });
+});
+
+describe("publish: only a clean merge of main is excused", () => {
+  const NOTE = "note: main was merged in after Verify and only the check ran on it";
+  const LOCK_NOTE = `${NOTE}; pnpm-lock.yaml differs from a plain merge`;
+  const head = (s: Sandbox) => s.git("rev-parse", "HEAD");
+  const write = async (s: Sandbox, files: Record<string, string>, subject: string) => {
+    put(s.cwd, files);
+    await s.git("add", "-A");
+    await s.git("commit", "-q", "-m", subject);
+  };
+  const onMain = async (s: Sandbox, files: Record<string, string>) => {
+    await s.git("switch", "-q", "main");
+    await write(s, files, "feat: theirs");
+    await s.git("push", "-q", "origin", "main");
+    await s.git("switch", "-q", `build/${DEMO}`);
+  };
+  /** Merges origin/main; `files` are written into the merge commit before it is made. */
+  const mergeWith = async (s: Sandbox, files: Record<string, string>, ...options: string[]) => {
+    // A conflict ends the command with an error; the files below resolve it.
+    await s.git("merge", "-q", "--no-ff", "--no-commit", ...options, "origin/main").catch(() => {});
+    put(s.cwd, files);
+    await s.git("add", "-A");
+    await s.git("commit", "-q", "--no-edit");
+    return head(s);
+  };
+  /** A project whose branch changed `ours` before the Verify. */
+  async function verifiedProject(ours: Record<string, string> = { "a.txt": "ours\n" }) {
+    const s = await project();
+    await write(s, ours, "feat: ours");
+    await verifyHead(s);
+    return { s, was: await head(s) };
+  }
+  const refusedFor = async (s: Sandbox, was: string, merged?: string) =>
+    expectNotReady(s, [MORE(merged ?? (await head(s)), was)]);
+  const readyWith = async (s: Sandbox, note: string) =>
+    expect(await s.run(CHECK)).toEqual({ code: 0, out: READY, err: `${note}\n` });
+
+  it("accepts a merge that git makes itself, also with changes on both sides (control)", async () => {
+    const { s } = await verifiedProject();
+    await onMain(s, { "b.txt": "theirs\n" });
+    await mergeWith(s, {});
+    await readyWith(s, NOTE);
+  });
+
+  it("refuses a merge of main with a new file in it", async () => {
+    const { s, was } = await verifiedProject();
+    await onMain(s, { "b.txt": "theirs\n" });
+    await mergeWith(s, { "extra.txt": "extra\n" });
+    await refusedFor(s, was);
+  });
+
+  it("refuses a conflict that was resolved by hand", async () => {
+    const { s, was } = await verifiedProject();
+    await onMain(s, { "a.txt": "theirs\n" });
+    await mergeWith(s, { "a.txt": "both\n" });
+    await refusedFor(s, was);
+  });
+
+  it("refuses a resolved conflict although its tree is the one git would write", async () => {
+    // A file that was on main from the start: ours changes it, main removes it. Git keeps ours in
+    // the tree it writes, and calls that a conflict.
+    const file = "scripts/team/request.sh";
+    const { s, was } = await verifiedProject({ [file]: "exit 0\n" });
+    await s.git("switch", "-q", "main");
+    await s.git("rm", "-q", file);
+    await s.git("commit", "-q", "-m", "feat: remove it");
+    await s.git("push", "-q", "origin", "main");
+    await s.git("switch", "-q", `build/${DEMO}`);
+    const merged = await mergeWith(s, {});
+    // Control: the two trees are the same, so only the conflict can refuse it.
+    const written = await exec("git", ["merge-tree", "--write-tree", was, "origin/main"], s.cwd, {
+      ...s.env,
+      HOME: s.home,
+    });
+    expect(written.code).toBe(1);
+    expect(written.out.split("\n")[0]).toBe(await s.git("rev-parse", `${merged}^{tree}`));
+    await refusedFor(s, was, merged);
+  });
+
+  it("refuses a merge made by hand with a new file, though main had not moved", async () => {
+    const { s, was } = await verifiedProject();
+    put(s.cwd, { "extra.txt": "extra\n" });
+    await s.git("add", "-A");
+    const tree = await s.git("write-tree");
+    const merged = await s.git(
+      "commit-tree",
+      tree,
+      "-p",
+      was,
+      "-p",
+      "origin/main",
+      "-m",
+      "Merge main",
+    );
+    await s.git("reset", "-q", "--hard", merged);
+    await refusedFor(s, was);
+  });
+
+  it("refuses a merge that throws away what main changed", async () => {
+    const { s, was } = await verifiedProject();
+    await onMain(s, { "b.txt": "theirs\n" });
+    await s.git("merge", "-q", "--no-ff", "--no-edit", "-s", "ours", "origin/main");
+    await refusedFor(s, was);
+  });
+
+  it("refuses a merge with more than two parents, all of them on main", async () => {
+    const { s, was } = await verifiedProject();
+    await onMain(s, { "b.txt": "theirs\n" });
+    const tree = await s.git("merge-tree", "--write-tree", was, "origin/main");
+    const merged = await s.git(
+      "commit-tree",
+      tree,
+      "-p",
+      was,
+      "-p",
+      "origin/main",
+      "-p",
+      "origin/main~1",
+      "-m",
+      "Merge main",
+    );
+    await s.git("reset", "-q", "--hard", merged);
+    await refusedFor(s, was);
+  });
+
+  it("accepts a different pnpm-lock.yaml and names it in the note", async () => {
+    const { s } = await verifiedProject();
+    await onMain(s, { "b.txt": "theirs\n" });
+    await mergeWith(s, { "pnpm-lock.yaml": "rebuilt\n" });
+    await readyWith(s, LOCK_NOTE);
+  });
+
+  it.each([
+    ["another file with it", { "pnpm-lock.yaml": "rebuilt\n", "extra.txt": "x\n" }],
+    ["a pnpm-lock.yaml in a folder", { "web/pnpm-lock.yaml": "rebuilt\n" }],
+  ])("refuses %s", async (_, files) => {
+    const { s, was } = await verifiedProject();
+    await onMain(s, { "b.txt": "theirs\n" });
+    await mergeWith(s, files);
+    await refusedFor(s, was);
+  });
+
+  /** A `git` in front of the real one that runs it and then says it failed. */
+  async function failing(command: string, then: string) {
+    const { s, was } = await verifiedProject();
+    await onMain(s, { "b.txt": "theirs\n" });
+    const bin = join(s.home, "broken-git");
+    const real = (await exec("which", ["git"], s.cwd, process.env)).out.trim();
+    put(bin, {
+      git: [
+        "#!/usr/bin/env bash",
+        `case " $* " in *" ${command} "*) ${then} ;; esac`,
+        `exec '${real}' "$@"`,
+        "",
+      ].join("\n"),
+    });
+    chmodSync(join(bin, "git"), 0o755);
+    return { s, was, real, env: { PATH: `${bin}:${s.env.PATH}` } };
+  }
+
+  it.each([
+    ["merge-tree answers and exits 2", "merge-tree", `"REAL" "$@"; exit 2`, {}],
+    ["git does not know merge-tree --write-tree", "merge-tree", "exit 129", {}],
+    ["merge-tree says nothing", "merge-tree", "exit 0", {}],
+    ["diff-tree fails", "diff-tree", "exit 1", { "extra.txt": "x\n" }],
+    ["diff-tree names no file of trees that differ", "diff-tree", "exit 0", { "extra.txt": "x\n" }],
+    ["merge-tree reports a conflict and names no file", "merge-tree", `"REAL" "$@"; exit 1`, {}],
+  ])("refuses when %s", async (_, command, then, extra) => {
+    const real = (await exec("which", ["git"], tmpdir(), process.env)).out.trim();
+    const { s, was, env } = await failing(command, then.replace("REAL", real));
+    const merged = await mergeWith(s, extra);
+    const run = await s.run(CHECK, { env });
+    expect(run.code, run.out + run.err).toBe(1);
+    expect(lines(run.err)).toEqual([MORE(merged, was)]);
+  });
+
+  const SUBMODULE = '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n';
+  const link = (s: Sandbox, commit: string) =>
+    s.git("update-index", "--add", "--cacheinfo", `160000,${commit},lib`);
+
+  /** Verified with a submodule on main whose changes .gitmodules says to ignore, and main moved. */
+  async function withSubmodule() {
+    const { s } = await verifiedProject();
+    await s.git("switch", "-q", "main");
+    put(s.cwd, { ".gitmodules": SUBMODULE });
+    await s.git("add", ".gitmodules");
+    await link(s, await head(s));
+    await s.git("commit", "-q", "-m", "feat: a submodule");
+    await s.git("push", "-q", "origin", "main");
+    await s.git("switch", "-q", `build/${DEMO}`);
+    await s.git("merge", "-q", "--no-ff", "--no-edit", "origin/main");
+    // An empty folder is a submodule that was never fetched.
+    mkdirSync(join(s.cwd, "lib"), { recursive: true });
+    await verifyHead(s);
+    const was = await head(s);
+    await onMain(s, { "b.txt": "theirs\n" });
+    await s.git("merge", "-q", "--no-ff", "--no-commit", "origin/main");
+    return { s, was };
+  }
+
+  it("accepts a clean merge in a project with such a submodule (control)", async () => {
+    const { s } = await withSubmodule();
+    await s.git("commit", "-q", "--no-edit");
+    await readyWith(s, NOTE);
+  });
+
+  it.each([
+    ["alone", {}],
+    ["together with a changed lockfile", { "pnpm-lock.yaml": "rebuilt\n" }],
+  ])("refuses an ignored submodule that the merge changes, %s", async (_, files) => {
+    const { s, was } = await withSubmodule();
+    put(s.cwd, files);
+    await s.git("add", "-A");
+    await link(s, was);
+    await s.git("commit", "-q", "--no-edit");
+    await refusedFor(s, was);
+  });
+
+  it("is not moved by a replace ref that shows a clean merge in place of the real one", async () => {
+    const { s, was } = await verifiedProject();
+    await onMain(s, { "b.txt": "theirs\n" });
+    const clean = await s.git("merge-tree", "--write-tree", was, "origin/main");
+    const merged = await mergeWith(s, { "extra.txt": "x\n" });
+    const shown = await s.git(
+      "commit-tree",
+      clean,
+      "-p",
+      was,
+      "-p",
+      "origin/main",
+      "-m",
+      "Merge main",
+    );
+    await s.git("replace", merged, shown);
+    // The files of the replacement, so that git with replace refs sees nothing uncommitted.
+    await s.git("reset", "-q", "--hard", "HEAD");
+    expect(await s.git("status", "--porcelain")).toBe("");
+    const run = await s.run(CHECK);
+    expect(run.code, run.out + run.err).toBe(1);
+    expect(lines(run.err)).toContain(MORE(merged, was));
+  });
+
+  it("refuses the gate of a large request the same way", async () => {
+    const s = await project({ "gate-M1-result-r1.md": "Gate M1: pass\n" }, { size: "large" });
+    const was = await head(s);
+    await onMain(s, { "b.txt": "theirs\n" });
+    const merged = await mergeWith(s, { "extra.txt": "x\n" });
+    await expectNotReady(
+      s,
+      [MORE(merged, was, "gate-M1-result-r1.md")],
+      [...CHECK, "--milestone", "M1"],
+    );
+  });
+
+  // A large request has no task check that would fail too.
+  it("refuses a large request when git cannot say whether the merged commit is on main", async () => {
+    const s = await project({ "gate-M1-result-r1.md": "Gate M1: pass\n" }, { size: "large" });
+    const was = await head(s);
+    await s.git("switch", "-q", "-c", "aside", "main");
+    await write(s, { "b.txt": "aside\n" }, "feat: aside");
+    await s.git("switch", "-q", `build/${DEMO}`);
+    await s.git("merge", "-q", "--no-ff", "--no-edit", "aside");
+    await s.git("update-ref", "-d", "refs/remotes/origin/main");
+    await expectNotReady(
+      s,
+      [MORE(await head(s), was, "gate-M1-result-r1.md")],
+      [...CHECK, "--milestone", "M1"],
+    );
+  });
+
+  it("accepts a commit id written in capitals", async () => {
+    const s = await project();
+    put(s.request(DEMO), {
+      "verify.md": `Verify: pass\nCommit: ${(await head(s)).toUpperCase()}\n`,
+    });
+    await expectReady(s);
+  });
+
+  describe("with the real request.sh", () => {
+    async function ready() {
+      const s = await sandbox();
+      await readyRequest(s, { issue: "" });
+      await s.git("switch", "-q", `build/${DEMO}`);
+      return { s, was: await head(s) };
+    }
+
+    it("refuses a file added to the merge that sync made, and pushes nothing", async () => {
+      const { s, was } = await ready();
+      await onMain(s, { "b.txt": "theirs\n" });
+      expect((await s.team("sync", DEMO)).code).toBe(0);
+      put(s.cwd, { "extra.txt": "x\n" });
+      await s.git("add", "-A");
+      await s.git("commit", "-q", "--amend", "--no-edit");
+      const remote = await s.git("ls-remote", "origin", `refs/heads/build/${DEMO}`);
+      const run = await s.run(PUBLISH);
+      expect(run.code).toBe(1);
+      expect(lines(run.err)).toEqual([MORE(await head(s), was)]);
+      expect(await s.git("ls-remote", "origin", `refs/heads/build/${DEMO}`)).toBe(remote);
+      expect(s.ghCalls()).not.toContain("pr create");
+    });
+
+    it("refuses a sync task with a resolved conflict until Verify ran again", async () => {
+      const { s, was } = await ready();
+      await onMain(s, { "a.txt": "theirs\n" });
+      await s.git("switch", "-q", "-c", "task-sync");
+      await mergeWith(s, { "a.txt": "both\n" });
+      await s.git("commit", "-q", "--amend", "-m", "merge: main [T1]");
+      await s.git("switch", "-q", `build/${DEMO}`);
+      const synced = await s.team("sync", DEMO, "--from", "task-sync");
+      expect(synced.out, synced.err).toContain(`RESULT ${DEMO} SYNCED`);
+      const run = await s.run(CHECK);
+      expect(lines(run.err)).toEqual([MORE(await head(s), was)]);
+      await verifyHead(s);
+      expect(await s.run(CHECK)).toEqual({ code: 0, out: READY, err: "" });
+    });
+
+    it("accepts the lockfile that sync rebuilt", async () => {
+      const s = await sandbox();
+      await readyRequest(s, { issue: "" });
+      await s.git("switch", "-q", `build/${DEMO}`);
+      await write(s, { "pnpm-lock.yaml": "ours\n" }, "feat: lock [T1]");
+      await verifyHead(s);
+      await onMain(s, { "pnpm-lock.yaml": "theirs\n" });
+      const env = { TEAM_LOCKFILE_CMD: "echo rebuilt > pnpm-lock.yaml" };
+      const synced = await exec("bash", ["scripts/team/request.sh", "sync", DEMO], s.cwd, {
+        ...s.env,
+        ...env,
+        HOME: s.home,
+      });
+      expect(synced.out, synced.err).toContain(`RESULT ${DEMO} SYNCED`);
+      expect(readFileSync(join(s.cwd, "pnpm-lock.yaml"), "utf8")).toBe("rebuilt\n");
+      await readyWith(s, LOCK_NOTE);
+    });
+  });
+});
+
+describe("publish --check: more forms of a later fail", () => {
+  const OF = [
+    ["verify.md", "Verify", "pass", "fail", {}, CHECK],
+    [
+      "gate-M1-result-r1.md",
+      "Gate M1",
+      "pass",
+      "fail",
+      { size: "large" },
+      [...CHECK, "--milestone", "M1"],
+    ],
+    ["walk.md", "Product walk", "pass", "blocked", {}, CHECK],
+    ["reviews/request-security-r1.md", "Verdict", "approve", "request_changes", {}, CHECK],
+  ] as const;
+
+  describe.each(OF)("%s", (name, label, good, bad, meta, args) => {
+    const written = (later: string) => project({ [name]: `${label}: ${good}\n\n${later}\n` }, meta);
+
+    it.each([
+      ["a label and a result in two cells", `| ${label} | ${bad} |`],
+      [
+        "two cells in bold, after a number",
+        `| 2 | **${label}** | **${bad.toUpperCase()}** | log |`,
+      ],
+      ["a label cell with a colon", `| ${label}: | ${bad} (see the log) |`],
+      ["an empty checkbox", `- [ ] ${label}: ${bad}`],
+      ["a ticked checkbox", `* [x] ${label}: ${bad}`],
+      ["a number in brackets", `(1) ${label}: ${bad}`],
+      ["a letter and a bracket", `a) ${label}: ${bad}`],
+      ["a letter and a full stop", `B. ${label}: ${bad}`],
+      ["a letter in brackets", `(c) ${label}: ${bad}`],
+    ])("refuses %s", async (_, later) => {
+      const run = await (await written(later)).run([...args]);
+      expect(run.code, run.out + run.err).toBe(1);
+      expect(lines(run.err)).toEqual([expect.stringContaining(`${name} also says "`)]);
+    });
+
+    it("accepts a table of checks and sentences that speak of failing", async () => {
+      const text = [
+        "| Check | Result |",
+        "|---|---|",
+        `| ${label} | ${good} |`,
+        `| ${label} | failures: 0 |`,
+        `| Tests of ${label} | fail |`,
+        "| a run that must fail | pass |",
+        "- [ ] nothing may fail here",
+        "a) it did not fail",
+        `e.g. ${label}: ${bad}`,
+      ].join("\n");
+      await expectReady(await written(text), [...args]);
+    });
   });
 });

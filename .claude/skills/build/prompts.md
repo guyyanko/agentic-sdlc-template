@@ -154,7 +154,7 @@ You resolve a merge conflict for request <id>, as task T<n>. REPO_ROOT is <abs r
 <RETURN>
 ```
 
-The coordinator lands that branch with `request.sh sync <id> --from <branch>` after a reviewer approves it (not with `integrate`).
+The coordinator lands that branch with `request.sh sync <id> --from <branch>` after a reviewer approves it (not with `integrate`). Then Verify runs again: `publish` excuses only a clean merge of main.
 
 ## Developer fix round (SendMessage to the same developer)
 
@@ -181,10 +181,10 @@ Integration tests need TEST_DATABASE_URL from scripts/team/testpg.sh url.
 
 Round 2: `SendMessage` the same reviewer: "The developer fixed round <k> (its report is updated). Check again and write <REQ_DIR>/reviews/T<n>-r<k+1>.md."
 
-Small request only, after `integrate` answered `MERGED` (again after every later merge): `SendMessage` the same reviewer, or launch a new `reviewer` with this text if it cannot be reached:
+Small request only, after `integrate` answered `MERGED` (again after every later merge, and after a merge of main that had a conflict): `SendMessage` the same reviewer, or launch a new `reviewer` with this text if it cannot be reached:
 
 ```
-<id>/T<n> is merged. Run the "Verify for the whole request" block of <REQ_DIR>/plan.md on build/<id>, in your own detached worktree of that branch, and remove it afterwards. Run pnpm check too, unless the tip's tree is in <REQ_DIR>/checked-trees. Write <REQ_DIR>/verify.md, starting with "## Summary" and a first line "Verify: pass" or "Verify: fail". REF is <id>/verify; STATUS approve for pass, request_changes for fail.
+<id>/T<n> is merged. Run the "Verify for the whole request" block of <REQ_DIR>/plan.md on build/<id>, in your own detached worktree of that branch, and remove it afterwards. Run pnpm check too, unless the tip's tree is in <REQ_DIR>/checked-trees. Write <REQ_DIR>/verify.md, starting with "## Summary" and a first line "Verify: pass" or "Verify: fail". Under it write the line `Commit: <the full id of the commit you checked>`. REF is <id>/verify; STATUS approve for pass, request_changes for fail.
 ```
 
 Reviewer, over a whole request (security or infra kind; same `subagent_type`):
@@ -201,7 +201,7 @@ Also follow docs/process/specialists/<security | infra-deploy>.md for this work.
 ## Gate-checker, for a request's Verify (`subagent_type: "gate-checker"`)
 
 ```
-You run the Verify for request <id> on the branch build/<id>. REPO_ROOT is <abs repo root>. Read <REQ_DIR>/plan.md for the "Verify for the whole request" block. Run it and pnpm check (skip pnpm check if the tip's tree is in <REQ_DIR>/checked-trees), plus every integration suite the work touched (TEST_DATABASE_URL comes from scripts/team/testpg.sh url) and pnpm e2e if the request changes what people see. Write <REQ_DIR>/verify.md, starting with "## Summary" and a first line "Verify: pass" or "Verify: fail". Anything real but out of scope: append one line that begins with "- " to <REQ_DIR>/follow-ups.md.
+You run the Verify for request <id> on the branch build/<id>. REPO_ROOT is <abs repo root>. Read <REQ_DIR>/plan.md for the "Verify for the whole request" block. Run it and pnpm check (skip pnpm check if the tip's tree is in <REQ_DIR>/checked-trees), plus every integration suite the work touched (TEST_DATABASE_URL comes from scripts/team/testpg.sh url) and pnpm e2e if the request changes what people see. Write <REQ_DIR>/verify.md, starting with "## Summary" and a first line "Verify: pass" or "Verify: fail". Under it write the line `Commit: <the full id of the commit you checked>`. Anything real but out of scope: append one line that begins with "- " to <REQ_DIR>/follow-ups.md.
 <FILES>
 <CODEGRAPH>
 <DOCKER>
@@ -213,13 +213,13 @@ Use that block as it is for a request. For the other jobs of the gate-checker, r
 A work package's Verify, in an orchestrated large request:
 
 ```
-You run the Verify for work package WP-<w> of request <id> on the branch build/<id>. REPO_ROOT is <abs repo root>. Read <REQ_DIR>/plan-WP-<w>.md for its "Verify for the whole request" block. Run it and pnpm check (skip pnpm check if the tip's tree is in <REQ_DIR>/checked-trees), plus every integration suite the work package touched. Write <REQ_DIR>/verify-WP-<w>.md, starting with "## Summary" and a first line "Verify: pass" or "Verify: fail". REF is <id>/verify. Out of scope findings: one line each, beginning with "- ", in <REQ_DIR>/follow-ups.md.
+You run the Verify for work package WP-<w> of request <id> on the branch build/<id>. REPO_ROOT is <abs repo root>. Read <REQ_DIR>/plan-WP-<w>.md for its "Verify for the whole request" block. Run it and pnpm check (skip pnpm check if the tip's tree is in <REQ_DIR>/checked-trees), plus every integration suite the work package touched. Write <REQ_DIR>/verify-WP-<w>.md, starting with "## Summary" and a first line "Verify: pass" or "Verify: fail". Under it write the line `Commit: <the full id of the commit you checked>`. REF is <id>/verify. Out of scope findings: one line each, beginning with "- ", in <REQ_DIR>/follow-ups.md.
 ```
 
 A milestone gate:
 
 ```
-You run the gate of milestone M<n> for request <id> on the branch build/<id>. REPO_ROOT is <abs repo root>. The criteria are in <REQ_DIR>/milestones/M<n>.md. Check every one: run the commands, every integration suite the milestone touched, and pnpm e2e. Do not run any plan's Verify block. Write <REQ_DIR>/gate-M<n>-result-r<k>.md, starting with "## Summary" and a first line "Gate M<n>: pass" or "Gate M<n>: fail", then one line per criterion with its evidence. REF is <id>/gate-M<n>. Out of scope findings: one line each, beginning with "- ", in <REQ_DIR>/follow-ups.md.
+You run the gate of milestone M<n> for request <id> on the branch build/<id>. REPO_ROOT is <abs repo root>. The criteria are in <REQ_DIR>/milestones/M<n>.md. Check every one: run the commands, every integration suite the milestone touched, and pnpm e2e. Do not run any plan's Verify block. Write <REQ_DIR>/gate-M<n>-result-r<k>.md, starting with "## Summary" and a first line "Gate M<n>: pass" or "Gate M<n>: fail", under it the line `Commit: <the full id of the commit you checked>`, then one line per criterion with its evidence. REF is <id>/gate-M<n>. Out of scope findings: one line each, beginning with "- ", in <REQ_DIR>/follow-ups.md.
 ```
 
 A spike:

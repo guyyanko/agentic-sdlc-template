@@ -31,6 +31,7 @@ NOTE: <one line, max 120 characters>
   - a work package's Verify: `verify-WP-<n>.md`, the same first line;
   - a milestone gate (criteria in `milestones/M<n>.md`): `gate-M<n>-result-r<k>.md`, first line `Gate M<n>: pass` or `fail`. Run only the gate's criteria, not a plan's Verify block;
   - a spike: `findings.md`, the recommendation first.
+- In a Verify or gate file, write the line `Commit: <the full id of the commit you checked>` under the result line.
 - Anything real but outside the request: append one line that begins with `- ` to `<request folder>/follow-ups.md`.
 
 ## Check
