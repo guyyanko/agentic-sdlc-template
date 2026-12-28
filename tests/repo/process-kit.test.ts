@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { LINEAR_COMMANDS } from "../../scripts/devflow/linear/commands/index.ts";
 
 // The team kit is prose that agents follow to the letter, so a wrong path or a role that does not
 // exist sends an agent nowhere. These tests keep the kit's references true.
@@ -163,7 +164,7 @@ describe("task tracking in local files", () => {
   });
 
   it("lists the same task statuses in board.md and in /build", () => {
-    for (const status of ["todo", "dev", "review", "merged", "failed", "blocked"]) {
+    for (const status of ["todo", "dev", "review", "merged", "failed", "blocked", "replaced"]) {
       expect(board(), status).toContain(`\`${status}\``);
       expect(skill(), status).toContain(`\`${status}\``);
     }
@@ -484,5 +485,66 @@ describe("the kit and its scripts agree", () => {
     expect(missing).toEqual([]);
     // Positive control: a file nobody lists is caught.
     expect(listed.has("state.json")).toBe(false);
+  });
+});
+
+describe("the kit and devflow agree", () => {
+  const cli = read("scripts/devflow/cli.ts");
+  const map = cli.match(/const TOP = new Map<string, Command>\(\[\n([\s\S]*?)\n\]\);/)?.[1] ?? "";
+  const top = [...[...map.matchAll(/\["([a-z]+)", /g)].map((m) => m[1] as string), "linear"];
+
+  /** What a document shows as code: fenced blocks, indented command lines and backtick spans. */
+  const codeIn = (text: string) => {
+    const fence = /^ *```[^\n]*\n[\s\S]*?^ *```/gm;
+    const rest = text.replace(fence, "");
+    return [
+      ...(text.match(fence) ?? []),
+      ...(rest.match(/^ {4}\S.*$/gm) ?? []),
+      ...(rest.match(/`[^`\n]+`/g) ?? []),
+    ];
+  };
+  /** Every command after `devflow` or `devflow.sh` in code; a placeholder or an option is none. */
+  const commandsIn = (text: string) =>
+    codeIn(text).flatMap((code) =>
+      [
+        ...code.matchAll(
+          /\bdevflow(?:\.sh)?[ \t]+([A-Za-z][\w-]*)(?:(?<=linear)[ \t]+([A-Za-z][\w-]*))?/g,
+        ),
+      ].map((m) => ({ word: m[1] as string, sub: m[2] })),
+    );
+  const unknownIn = (text: string) =>
+    commandsIn(text).flatMap(({ word, sub }) => {
+      if (!top.includes(word)) return [`devflow ${word}`];
+      return sub !== undefined && !LINEAR_COMMANDS.has(sub) ? [`devflow linear ${sub}`] : [];
+    });
+  const docs = [...KIT_DOCS, "TEMPLATE.md", "scripts/devflow/README.md"];
+
+  it("names only devflow commands that cli.ts knows", () => {
+    expect(top).toEqual(expect.arrayContaining(["look", "check", "install", "linear"]));
+    expect(docs.flatMap((doc) => unknownIn(read(doc)).map((c) => `${doc}: ${c}`))).toEqual([]);
+  });
+
+  it("finds each of the five lifecycle commands as code in the docs it checks", () => {
+    const used = new Set(docs.flatMap((doc) => commandsIn(read(doc)).map((c) => c.word)));
+    for (const word of ["look", "start", "status", "publish", "finish"]) {
+      expect(used, word).toContain(word);
+    }
+  });
+
+  it("flags an unknown command in a span, a fence and an indented line (positive control)", () => {
+    const bad = [
+      "run `devflow tidy <id>` or `devflow linear frobnicate`",
+      "```bash\nbash scripts/devflow/devflow.sh ready\n```",
+      "    bash scripts/devflow/devflow.sh needs",
+    ].join("\n\n");
+    expect(unknownIn(bad).sort()).toEqual([
+      "devflow linear frobnicate",
+      "devflow needs",
+      "devflow ready",
+      "devflow tidy",
+    ]);
+    const good = "`devflow linear next`, `devflow publish <id>`, `devflow.sh <command> --help`";
+    expect(unknownIn(good)).toEqual([]);
+    expect(unknownIn("devflow is optional, and prose is not a command")).toEqual([]);
   });
 });

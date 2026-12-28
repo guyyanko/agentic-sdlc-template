@@ -12,6 +12,12 @@ export class Refusal extends Error {
   }
 }
 
+/**
+ * The set-up said no (key, settings, state folder, workspace, "me"), not a rule about the issue or
+ * the text. It reads like any refusal; a lifecycle command answers it as a failure.
+ */
+export class SetupRefusal extends Refusal {}
+
 /** It went wrong. The text says whether something may have changed. */
 export class Failure extends Error {
   override name = "Failure";

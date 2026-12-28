@@ -74,6 +74,8 @@ export type World = {
     completedAt: string | null;
     canceledAt: string | null;
     archivedAt: string | null;
+    /** In Linear's trash; such an issue is archived too. */
+    trashed: boolean;
   }[];
   /** `issueId` blocks (or relates to) `relatedIssueId`. */
   relations: {
@@ -172,6 +174,7 @@ export function acmeWorld(): World {
     completedAt: null,
     canceledAt: null,
     archivedAt: null,
+    trashed: false,
     ...change,
   });
   const finished = { stateId: done, completedAt: day(4), projectMilestoneId: m0 };

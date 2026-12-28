@@ -39,12 +39,12 @@ describe("with Linear away", () => {
     const first = await t.away(...NEW, "--blocked-by", "ACME-3");
     const uuid = /^OK ([0-9a-f-]{36}) queued/.exec(first.out)?.[1] as string;
     expect(first.out).toBe(`OK ${uuid} ${QUEUED}\n`);
-    expect((await t.away("set", uuid, "state=todo", "+web")).out).toBe(`OK ${uuid} ${QUEUED}\n`);
+    expect((await t.away("set", uuid, "blocked-by=ACME-2")).out).toBe(`OK ${uuid} ${QUEUED}\n`);
     expect((await t.away("comment", uuid, "note.md")).out).toBe(`OK ${uuid} ${QUEUED}\n`);
     expect(queue().map((e) => [e.op, e.attempted])).toEqual([
       ["issueCreate", false],
       ["relationCreate", false],
-      ["issueUpdate", false],
+      ["relationCreate", false],
       ["commentCreate", false],
     ]);
     expect(t.writes()).toEqual([]);
@@ -55,11 +55,11 @@ describe("with Linear away", () => {
     expect(t.writes()).toEqual([
       "WriteIssueCreate",
       "WriteRelationCreate",
-      "WriteIssueUpdate",
+      "WriteRelationCreate",
       "WriteCommentCreate",
     ]);
     expect(queue()).toEqual([]);
-    expect(made()).toMatchObject([{ id: uuid, stateId: uid(3, 2) }]);
+    expect(made()).toMatchObject([{ id: uuid }]);
     expect(t.world.comments).toMatchObject([{ issueId: uuid }]);
 
     await t.run(...FLUSH);
@@ -96,7 +96,7 @@ describe("with Linear away", () => {
 
   it("forgets the remembered ids when a waiting write that used them is refused", async () => {
     await warm();
-    await t.away("set", "ACME-14", "+web");
+    await t.away(...NEW, "--area", "web");
     const web = t.world.labels.find((l) => l.name === "web");
     if (web) web.retired = true;
     await t.run(...FLUSH);
@@ -271,7 +271,9 @@ describe("an answer that never comes", () => {
       fail("WriteCommentCreate");
       expect((await t.run("comment", "ACME-22", "note.md")).out).toMatch(/commented/);
       fail("WriteIssueUpdate");
-      expect((await t.run("set", "ACME-22", "+web")).out).toBe("OK ACME-22 +web\n");
+      t.file("plan.md", "## Plan\nSteps");
+      const added = await t.run("set", "ACME-22", "section=plan.md");
+      expect(added.out).toBe("OK ACME-22 section added\n");
       expect(made()).toHaveLength(1);
       expect(t.world.comments).toHaveLength(1);
       expect(t.world.relations).toHaveLength(2);
@@ -306,7 +308,8 @@ describe("an answer that never comes", () => {
   it("sends an update at most twice before it waits", async () => {
     await warm();
     t.fake.fail({ operation: "WriteIssueUpdate", kind: "http_500", times: 5 });
-    expect((await t.run("set", "ACME-14", "+web")).out).toBe(`OK ACME-14 ${QUEUED}\n`);
+    t.file("plan.md", "## Plan\nSteps");
+    expect((await t.run("set", "ACME-14", "section=plan.md")).out).toBe(`OK ACME-14 ${QUEUED}\n`);
     expect(t.writes()).toEqual(["WriteIssueUpdate", "WriteIssueUpdate"]);
     expect(queue()).toMatchObject([{ attempted: true }]);
   });
@@ -406,7 +409,8 @@ const entry = (change: Partial<Entry> = {}): Entry => ({
   ref: "ACME-14",
   what: "change",
   id: "ACME-14",
-  input: { stateId: "s" },
+  input: { description: "Ours" },
+  base: { kind: "description", id: "i", hash: textHash("Before") },
   entry: "e1",
   workspace: "w1",
   attempted: false,
@@ -414,11 +418,11 @@ const entry = (change: Partial<Entry> = {}): Entry => ({
 });
 const fail = (kind: LinearError["kind"]) => new LinearError(kind, `made up: ${kind}`);
 const updated = { issueUpdate: { success: true, issue: { identifier: "ACME-14" } } };
-/** An issue on which nothing of the change is. */
+/** An issue on which nothing of the change is: the look before a send, and the one after. */
 const looked = {
   issue: {
     identifier: "ACME-14",
-    description: null,
+    description: "Before",
     state: { id: "other" },
     assignee: null,
     labels: { nodes: [] },
@@ -429,8 +433,11 @@ describe("one delivery", () => {
   it.each(["auth", "rate_limited"] as const)(
     "stops at %s when nothing was written, and keeps the write when something may have been",
     async (kind) => {
-      expect(await deliver(scripted(fail(kind)), entry())).toMatchObject({ status: "stop" });
-      expect(await deliver(scripted(fail("uncertain"), fail(kind)), entry())).toMatchObject({
+      expect(await deliver(scripted(looked, fail(kind)), entry())).toMatchObject({
+        status: "stop",
+      });
+      const twice = scripted(looked, fail("uncertain"), looked, fail(kind));
+      expect(await deliver(twice, entry())).toMatchObject({
         status: "keep",
         maybeWritten: true,
       });
@@ -438,38 +445,41 @@ describe("one delivery", () => {
   );
 
   it("keeps a write that never arrived as not attempted", async () => {
-    expect(await deliver(scripted(fail("unreachable")), entry())).toMatchObject({
+    expect(await deliver(scripted(looked, fail("unreachable")), entry())).toMatchObject({
       status: "keep",
       maybeWritten: false,
     });
   });
 
   it("gives up at once at forbidden", async () => {
-    const client = scripted(fail("forbidden"));
+    const client = scripted(looked, fail("forbidden"));
     expect(await deliver(client, entry())).toMatchObject({ status: "refused", rejected: false });
-    expect(client.asked).toEqual(["WriteIssueUpdate"]);
+    expect(client.asked).toEqual(["WriteReadIssue", "WriteIssueUpdate"]);
   });
 
   it("looks once at rejected and gives up when the change is not there", async () => {
-    const client = scripted(fail("rejected"), looked);
+    const client = scripted(looked, fail("rejected"), looked);
     expect(await deliver(client, entry())).toMatchObject({
       status: "refused",
       rejected: true,
       error: { message: "made up: rejected" },
     });
-    expect(client.asked).toEqual(["WriteIssueUpdate", "WriteLookIssue"]);
+    expect(client.asked).toEqual(["WriteReadIssue", "WriteIssueUpdate", "WriteLookIssue"]);
   });
 
   it("keeps a write whose answer was lost when the look after a refused resend fails", async () => {
-    const client = scripted(fail("uncertain"), fail("rejected"), fail("uncertain"));
+    const lost = [looked, fail("uncertain"), looked, fail("rejected"), fail("uncertain")];
+    const client = scripted(...lost);
     expect(await deliver(client, entry())).toMatchObject({ status: "keep", maybeWritten: true });
-    expect(client.asked).toEqual(["WriteIssueUpdate", "WriteIssueUpdate", "WriteLookIssue"]);
+    const sent = ["WriteReadIssue", "WriteIssueUpdate"];
+    expect(client.asked).toEqual([...sent, ...sent, "WriteLookIssue"]);
   });
 
   it.each(["rejected", "forbidden"] as const)(
     "says it is not known, and does not keep it, when that look is answered with %s",
     async (kind) => {
-      const client = scripted(fail("uncertain"), fail("rejected"), fail(kind));
+      const lost = [looked, fail("uncertain"), looked, fail("rejected"), fail(kind)];
+      const client = scripted(...lost);
       expect(await deliver(client, entry())).toMatchObject({
         status: "refused",
         error: { message: expect.stringMatching(/^it is not known whether/) },
@@ -478,7 +488,8 @@ describe("one delivery", () => {
   );
 
   it("treats an answer without success as a refusal", async () => {
-    const client = scripted({ issueUpdate: { success: false, issue: null } }, looked);
+    const no = { issueUpdate: { success: false, issue: null } };
+    const client = scripted(looked, no, looked);
     expect(await deliver(client, entry())).toMatchObject({
       status: "refused",
       error: { message: "Linear did not do it" },
@@ -487,7 +498,7 @@ describe("one delivery", () => {
 
   it("sends a change whose text is already there, when it was never sent before", async () => {
     const change = entry({
-      input: { description: "Ours", stateId: "s" },
+      input: { description: "Ours" },
       base: { kind: "description", id: "i", hash: textHash("Before") },
     });
     const there = { issue: { identifier: "ACME-14", description: " Ours\n" } };
@@ -595,23 +606,46 @@ describe("what is kept", () => {
     expect(t.fake.requests[0]?.authorization).toBe(KEY);
   });
 
-  it("never holds an assignee change, however it is asked for", async () => {
+  const LATE =
+    "status and label changes are not sent later; look at the issue and make the change again";
+
+  it.each([
+    ["stateId", uid(3, 5)],
+    ["addedLabelIds", [uid(4, 1)]],
+    ["removedLabelIds", [uid(4, 1)]],
+    ["assigneeId", uid(2, 1)],
+  ])("never holds or sends an update with %s", async (field, value) => {
     const write = {
       op: "issueUpdate" as const,
       ref: "ACME-14",
       what: "change",
       id: "ACME-14",
-      input: { assigneeId: uid(2, 1) },
+      input: { [field]: value },
     };
     const none = undefined as never;
-    await expect(sendWrite(none, none, none, write)).rejects.toThrow(
-      "an assignee change is never queued",
-    );
+    await expect(sendWrite(none, none, none, write)).rejects.toThrow(LATE);
     await warm();
-    const entry: Entry = { ...write, entry: "e1", workspace: uid(0, 1), attempted: false };
-    createState(dirname(t.stateFile("queue"))).write("queue", [entry]);
+    // As an older version left it: one never sent, and one that may have arrived.
+    const old = { ...write, workspace: uid(0, 1) };
+    createState(dirname(t.stateFile("queue"))).write("queue", [
+      { ...old, entry: "e1", attempted: false },
+      { ...old, entry: "e2", attempted: true },
+    ]);
+    const flush = await t.run(...FLUSH);
+    expect(flush.err).toContain(`not sent, kept in "rejected": change (ACME-14): ${LATE}\n`);
+    expect(rejected().map((r) => r.why)).toEqual([LATE, LATE]);
+    expect(queue()).toEqual([]);
+    // Nothing about the issue was asked, let alone changed.
+    expect(t.fake.requests.map((r) => r.operation)).toEqual(["IdsOrganization"]);
+  });
+
+  it("still sends a waiting new issue with its state and labels", async () => {
+    await warm();
+    await t.away(...NEW, "--area", "web");
+    expect(queue()[0]?.input).toMatchObject({ stateId: expect.any(String) });
+    expect(queue()[0]?.input).toHaveProperty("labelIds");
     await t.run(...FLUSH);
-    expect(rejected()).toMatchObject([{ why: "an assignee change is never queued" }]);
-    expect(t.writes()).toEqual([]);
+    expect(rejected()).toEqual([]);
+    expect(made()).toHaveLength(1);
   });
 });

@@ -31,6 +31,7 @@ export const BLOCKERS = `query WriteBlockers($id: String!, $after: String) {
   issue(id: $id) {
     id
     identifier
+    trashed
     inverseRelations(first: 250, after: $after) {
       nodes { id type issue { id identifier } }
       pageInfo { hasNextPage endCursor }
@@ -60,5 +61,14 @@ export const LOOK_ISSUE = `query WriteLookIssue($id: String!) {
 }`;
 
 export const READ_ISSUE = `query WriteReadIssue($id: String!) {
-  issue(id: $id) { id identifier description assignee { id displayName } }
+  issue(id: $id) {
+    id identifier description trashed
+    state { id name }
+    assignee { id displayName }
+  }
+}`;
+
+/** A document before it is replaced: its text, and whether its issue is deleted. */
+export const READ_DOCUMENT = `query WriteReadDocument($id: String!) {
+  document(id: $id) { id title content issue { identifier trashed } }
 }`;

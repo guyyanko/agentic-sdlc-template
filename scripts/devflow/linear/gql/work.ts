@@ -6,6 +6,8 @@ export const READ_FOR_CLAIM = `query ReadForClaim($id: String!, $after: String) 
   issue(id: $id) {
     id
     identifier
+    trashed
+    archivedAt
     state { name type }
     assignee { id displayName }
     labels(first: 100, after: $after) {

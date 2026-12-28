@@ -7,7 +7,12 @@ import { cleanup, temp } from "./helpers.ts";
 
 afterAll(cleanup);
 
-const EXPECTED = `devflow: the project board for agents, in short answers
+const EXPECTED = `devflow: a request from start to finish, and the project board, in short answers
+  devflow look [ID]             can I start here; with ID: what others change too
+  devflow start SLUG --kind K --size S [--issue ID --area A,B]
+  devflow status [ID]           open requests, what waits for the person, the backlog
+  devflow publish ID --title T  check that it is ready, then open the pull request
+  devflow finish ID             after the merge: close it and move its follow-ups
   devflow check                 is the key there, does Linear answer, who am I
   devflow linear <command>      read and change the Linear board
   devflow install DIR           copy this tool into a project, or update it there
@@ -19,11 +24,11 @@ const EXPECTED_LINEAR = `devflow linear <command>        (text always comes from
   next                          the next issue to pick up, with reasons
   show ID [SECTION|body]        one issue, one "## Section", or the description in a file
   find WORDS                    search the local copy
-  claim ID --kind K [--size S] --area A,B
+  claim ID --kind K [--size S] --area A,B [--again]
   new "TITLE" --type T [--parent ID] [--project P] [--milestone M] [--priority P] [--body FILE]
       [--kind K] [--size S] [--area A,B] [--label L] [--blocked-by ID]
   set ID [state="..."] [+label] [-label] [blocked-by=ID] [assignee=me|none]
-      [body=FILE | section=FILE]
+      [body=FILE | section=FILE] [from=STATE,...]
   comment ID FILE
   doc get|put PROJECT|ID "TITLE" FILE
   project create "NAME" [--body FILE]
@@ -60,7 +65,9 @@ const NAMES = [
   "project",
   "setup",
 ];
+const LIFECYCLE = ["look", "start", "status", "publish", "finish"];
 const COMMANDS = [
+  ...LIFECYCLE.map((n) => [n, `flow/${n}.ts`, [n]]),
   ["check", "commands/check.ts", ["check"]],
   ["install", "commands/install.ts", ["install"]],
   ...NAMES.map((n) => [n, `linear/commands/${n}.ts`, ["linear", n]]),

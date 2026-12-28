@@ -17,9 +17,9 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { JsonStore, State } from "./context.ts";
-import { Failure, Refusal, redact } from "./output.ts";
+import { Failure, redact, SetupRefusal } from "./output.ts";
 
-const NAMES = new Set(["ids", "issues", "queue", "rejected", "fetched"]);
+const NAMES = new Set(["ids", "issues", "queue", "rejected", "fetched", "refused"]);
 const LOCK_NAME = /^[a-z][a-z-]*$/;
 const LOCK_WAIT_MS = 30_000;
 const LOCK_POLL_MS = 50;
@@ -102,9 +102,9 @@ export function createState(dir: string): State {
   const ensure = () => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const stat = lstatSync(dir);
-    if (!stat.isDirectory()) throw new Refusal(`the state folder is a link or a file: ${dir}`);
+    if (!stat.isDirectory()) throw new SetupRefusal(`the state folder is a link or a file: ${dir}`);
     if (stat.uid !== process.getuid?.()) {
-      throw new Refusal(`the state folder belongs to another user: ${dir}`);
+      throw new SetupRefusal(`the state folder belongs to another user: ${dir}`);
     }
     if ((stat.mode & 0o777) !== 0o700) chmodSync(dir, 0o700);
   };
@@ -201,4 +201,39 @@ export function rememberFetched(
 export function fetchedHash(state: JsonStore, file: string, id: string): string | null {
   const found = records(state).find(([path]) => path === file)?.[1];
   return found?.id === id ? found.hash : null;
+}
+
+/** How many refused texts are remembered; the oldest go first. */
+const REFUSED_KEPT = 100;
+
+/** Hashes only, never a text: of the refused text, and of what it was made from. */
+type Refused = { id: string; hash: string; from: string };
+
+/** Oldest first. Any content of another shape holds nothing. */
+function refusals(state: JsonStore): Refused[] {
+  const all = state.read<unknown>("refused");
+  if (!Array.isArray(all)) return [];
+  return (all as (Partial<Refused> | null)[]).filter(
+    (r): r is Refused =>
+      typeof r?.id === "string" && typeof r.hash === "string" && typeof r.from === "string",
+  );
+}
+
+/** White space at its ends does not make it another text: Linear is compared the same way. */
+const refusedHash = (text: string) => textHash(text.trim());
+
+/** `text` for the record `id` was refused; `from` is the hash of what it was made from. */
+export function rememberRefused(state: JsonStore, id: string, text: string, from: string): void {
+  const hash = refusedHash(text);
+  const others = refusals(state).filter((r) => r.id !== id || r.hash !== hash || r.from !== from);
+  state.write("refused", [...others, { id, hash, from }].slice(-REFUSED_KEPT));
+}
+
+/**
+ * Whether `text` for `id` was refused when it was made from something else than `from`. Made
+ * from the same again means that the other change was undone, so then it may be sent.
+ */
+export function wasRefused(state: JsonStore, id: string, text: string, from: string): boolean {
+  const hash = refusedHash(text);
+  return refusals(state).some((r) => r.id === id && r.hash === hash && r.from !== from);
 }

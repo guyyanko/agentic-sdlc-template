@@ -31,7 +31,7 @@ NOTE: <one line, max 120 characters>
   - a work package's Verify: `verify-WP-<n>.md`, the same first line;
   - a milestone gate (criteria in `milestones/M<n>.md`): `gate-M<n>-result-r<k>.md`, first line `Gate M<n>: pass` or `fail`. Run only the gate's criteria, not a plan's Verify block;
   - a spike: `findings.md`, the recommendation first.
-- Anything real but outside the request: append one line to `<request folder>/follow-ups.md`.
+- Anything real but outside the request: append one line that begins with `- ` to `<request folder>/follow-ups.md`.
 
 ## Check
 - Check out the branch the prompt names in a detached worktree (`git worktree add --detach .claude/worktrees/verify-<id> <branch>`), or work in the checkout you were given. Remove your worktree at the end with `git worktree remove -f -f`.

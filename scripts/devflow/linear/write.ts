@@ -2,12 +2,13 @@
 // send it, how to tell whether it arrived, and what text to remember afterwards.
 import type { Ctx } from "../core/context.ts";
 import { answer, clean, Failure, Refusal, UsageError } from "../core/output.ts";
-import { rememberFetched, textHash } from "../core/state.ts";
+import { rememberFetched, rememberRefused, textHash, wasRefused } from "../core/state.ts";
 import { allPages, createClient, type LinearClient, LinearError } from "./client.ts";
 import * as work from "./gql/work.ts";
 import * as gql from "./gql/write.ts";
 import { createIds, type Ids } from "./ids.ts";
 import { append, type Entry, QUEUE_LOCK, queued, remove, setAttempted } from "./queue.ts";
+import { FINISHED_TYPES } from "./roadmap.ts";
 import { writableWorkspace } from "./workspace.ts";
 
 export type WriteOp =
@@ -48,6 +49,8 @@ export type LiveIssue = {
   id: string;
   identifier: string;
   description: string | null;
+  trashed: boolean | null;
+  state: { id: string; name: string };
   assignee: { id: string; displayName: string } | null;
 };
 
@@ -85,6 +88,39 @@ export class NotKnown extends Failure {
   }
 }
 
+/** A replacement is refused because the text in Linear is not the one it was made from. */
+export class TextChanged extends Refusal {}
+
+/**
+ * Keep the hash of a refused text, so that it is known when it comes again. The refusal stands
+ * whether or not that works, so nothing here may take its place.
+ */
+export async function noteRefused(ctx: Ctx, id: string, text: string, from: string): Promise<void> {
+  try {
+    await ctx.state.lock("fetched", async () => rememberRefused(ctx.state, id, text, from));
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    ctx.err(answer(`note: the refused text was not remembered: ${why}`));
+  }
+}
+
+/** `noteRefused` for a write that was refused, when it replaced a text with that of a file. */
+export async function noteRefusedWrite(ctx: Ctx, w: Write, error: Error): Promise<void> {
+  const { base } = w;
+  if (!(error instanceof TextChanged) || base?.file === undefined) return;
+  const text = base.kind === "description" ? w.input.description : w.input.content;
+  await noteRefused(ctx, base.id, String(text), base.hash);
+}
+
+/** Refuse a text that was refused before and is now sent from a file that holds newer text. */
+export function notRefusedBefore(ctx: Ctx, id: string, text: string, from: string): void {
+  if (wasRefused(ctx.state, id, text, from)) {
+    throw new Refusal(
+      "this is the text that was refused before, without the newer text in Linear; redo your change in the file you fetched last",
+    );
+  }
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const IDENTIFIER = /^[A-Za-z][A-Za-z0-9]{0,9}-[0-9]{1,9}$/;
 
@@ -97,8 +133,37 @@ export function issueRef(text: string | undefined): string {
 
 export const isUuid = (text: string) => UUID.test(text);
 
+/**
+ * The mutations that only add a record. After "too many requests" nothing was written, so one of
+ * these may be sent again once the wait that Linear names is over.
+ */
+const ONLY_ADDS = new Set([
+  gql.ISSUE_CREATE,
+  gql.COMMENT_CREATE,
+  gql.RELATION_CREATE,
+  work.DOCUMENT_CREATE,
+  work.PROJECT_CREATE,
+  work.PROJECT_UPDATE_CREATE,
+  work.MILESTONE_CREATE,
+]);
+
+/**
+ * The client of every command that writes. It never waits and sends again for a mutation that
+ * replaces something: the look and the decision before it are old by the end of the wait.
+ */
+function writingClient(ctx: Ctx): LinearClient {
+  const options = ctx.clientOptions();
+  const waits = createClient(options);
+  // -1: not after a wait of 0 seconds either.
+  const once = createClient({ ...options, maxWaitSec: -1 });
+  return {
+    query: waits.query,
+    mutate: (doc, vars) => (ONLY_ADDS.has(doc) ? waits : once).mutate(doc, vars),
+  };
+}
+
 export function connect(ctx: Ctx): { client: LinearClient; ids: Ids } {
-  const client = createClient(ctx.clientOptions());
+  const client = writingClient(ctx);
   const { team, workspace } = ctx.config.linear;
   return { client, ids: createIds(client, ctx.state, team, workspace) };
 }
@@ -149,6 +214,11 @@ export async function readIssue(client: LinearClient, ref: string): Promise<Live
   return (await client.query<{ issue: LiveIssue }>(gql.READ_ISSUE, { id: ref })).issue;
 }
 
+/** Nothing is changed on, or added to, an issue that is in Linear's trash. */
+export function notDeleted(issue: { identifier: string; trashed: boolean | null }): void {
+  if (issue.trashed === true) throw new Refusal(`${issue.identifier} is deleted in Linear`);
+}
+
 async function mutate(
   client: LinearClient,
   doc: string,
@@ -172,12 +242,13 @@ type Blocker = { id: string; type: string; issue: { id: string; identifier: stri
 /** The relation that is there already, by its own id or by the pair it joins. */
 async function findBlocker(client: LinearClient, w: Write): Promise<object | null> {
   const blocker = String(w.input.issueId);
-  let blocked: { id: string; identifier: string } | undefined;
+  let blocked: { id: string; identifier: string; trashed: boolean | null } | undefined;
   const relations = await allPages<Blocker>(async (after) => {
     const { issue } = await client.query<{
       issue: {
         id: string;
         identifier: string;
+        trashed: boolean | null;
         inverseRelations: {
           nodes: Blocker[];
           pageInfo: { hasNextPage: boolean; endCursor: string | null };
@@ -190,12 +261,14 @@ async function findBlocker(client: LinearClient, w: Write): Promise<object | nul
   if (blocked?.id === blocker || blocked?.identifier === blocker) {
     throw new Refusal("an issue cannot block itself");
   }
-  const found = relations.find(
-    (r) =>
-      r.id === w.clientId ||
-      (r.type === "blocks" && (r.issue.id === blocker || r.issue.identifier === blocker)),
+  // Sent already, by its own id: that stands, whatever became of the issue since.
+  const own = relations.find((r) => r.id === w.clientId);
+  if (own) return { id: own.id, existing: false };
+  notDeleted(blocked as NonNullable<typeof blocked>);
+  const pair = relations.find(
+    (r) => r.type === "blocks" && (r.issue.id === blocker || r.issue.identifier === blocker),
   );
-  return found ? { id: found.id, existing: found.id !== w.clientId } : null;
+  return pair ? { id: pair.id, existing: true } : null;
 }
 
 const findIssue = (client: LinearClient, w: Write) =>
@@ -324,20 +397,28 @@ const documentCreate = create(
   "documentCreate",
   "document",
   findDocument,
-  async (client, w) =>
-    (await documentsTitled(client, w.input, w.input.title)).length > 0
-      ? "a document of this title is there already"
-      : null,
+  async (client, w) => {
+    const titled = await documentsTitled(client, w.input, w.input.title);
+    // The issue last, so that the look at it is the newest.
+    const { issueId } = w.input;
+    if (typeof issueId === "string") notDeleted(await readIssue(client, issueId));
+    return titled.length > 0 ? "a document of this title is there already" : null;
+  },
 );
 
 const documentUpdate: Operation = {
   async check(client, w, maybeWritten) {
-    const { document } = await client.query<{ document: Doc }>(work.READ_DOCUMENT, { id: w.id });
+    // One look for the text and the issue, so that nothing comes between it and the send.
+    const { document } = await client.query<{
+      document: Doc & { issue: Parameters<typeof notDeleted>[0] | null };
+    }>(gql.READ_DOCUMENT, { id: w.id });
+    const unchanged = textHash(document.content) === w.base?.hash;
+    const there = (document.content ?? "").trim() === String(w.input.content).trim();
+    if (!unchanged && there && maybeWritten) return document;
+    if (document.issue) notDeleted(document.issue);
     // Still the text the change was made from: send it, also when it was sent before.
-    if (textHash(document.content) === w.base?.hash) return null;
-    const ours = String(w.input.content).trim();
-    if ((document.content ?? "").trim() === ours) return maybeWritten ? document : null;
-    throw new Refusal(
+    if (unchanged || there) return null;
+    throw new TextChanged(
       'the document changed in Linear since this file was fetched; run "doc get" into a new file and redo your change there',
     );
   },
@@ -374,8 +455,28 @@ async function completed(client: LinearClient, w: Write): Promise<object | null>
 }
 
 const projectUpdate: Operation = {
-  // Sent before and the project is completed now: it arrived.
-  check: async (client, w, maybeWritten) => (maybeWritten ? completed(client, w) : null),
+  async check(client, w, maybeWritten) {
+    // Sent before: one look, never a second send. A person may have set another status since.
+    if (maybeWritten) {
+      // A look that is refused must not read as a refusal of the change, which may have arrived.
+      const there = await completed(client, w).catch(() => {
+        throw new NotKnown(w);
+      });
+      if (there) return there;
+      throw new Failure(
+        `${w.ref} is not completed in Linear, and the change is not sent again; look at the project before you run the command again`,
+      );
+    }
+    // The newest look before the send: what was decided earlier may not hold any more.
+    const left = await listed(client, work.PROJECT_ISSUES, "issues", {
+      filter: { project: { id: { eq: w.id } }, state: { type: { nin: FINISHED_TYPES } } },
+    });
+    if (left.length > 0) {
+      const issues = left.length === 1 ? "1 unfinished issue" : `${left.length} unfinished issues`;
+      throw new Refusal(`${w.ref} still has ${issues}; not completed`);
+    }
+    return null;
+  },
   confirm: completed,
   async prepare(client, w) {
     const vars = { id: w.id, input: w.input };
@@ -418,7 +519,10 @@ type Looked = {
   labels: { nodes: { id: string }[] };
 };
 
-/** Whether all that an issue update was to change is there. */
+/**
+ * Whether all that an issue update was to change is there. Null when none of it is known to be;
+ * `NotKnown` when the text is there and the rest is not, or the text is another one by now.
+ */
 async function confirmIssue(client: LinearClient, w: Write): Promise<object | null> {
   const { issue } = await client.query<{ issue: Looked }>(gql.LOOK_ISSUE, { id: w.id });
   const { stateId, addedLabelIds, removedLabelIds, assigneeId, description } = w.input;
@@ -435,7 +539,9 @@ async function confirmIssue(client: LinearClient, w: Write): Promise<object | nu
     ((addedLabelIds ?? []) as string[]).every((id) => has.has(id)) &&
     !((removedLabelIds ?? []) as string[]).some((id) => has.has(id)) &&
     (assigneeId === undefined || (issue.assignee?.id ?? null) === assigneeId);
-  return there ? issue : null;
+  if (there) return issue;
+  if (description !== undefined) throw new NotKnown(w);
+  return null;
 }
 
 /** The look after a refused update. When it cannot be made, nothing is known. */
@@ -484,13 +590,15 @@ const OPERATIONS: Record<WriteOp, Operation> = {
     async check(client, w, maybeWritten) {
       if (w.base === undefined) return null;
       const remote = await readIssue(client, w.id as string);
+      const unchanged = textHash(remote.description) === w.base.hash;
+      const there = (remote.description ?? "").trim() === String(w.input.description).trim();
+      if (!unchanged && there && maybeWritten) return remote;
+      notDeleted(remote);
       // Still the text the change was made from: send it, also when it was sent before.
-      if (textHash(remote.description) === w.base.hash) return null;
-      const ours = String(w.input.description).trim();
-      if ((remote.description ?? "").trim() === ours) return maybeWritten ? remote : null;
+      if (unchanged || there) return null;
       const again = `run "show ${remote.identifier} body" again`;
       // A section was not sent from a fetched file, so there is no change to redo in one.
-      throw new Refusal(
+      throw new TextChanged(
         (w as Change).appended
           ? `the description changed in Linear; ${again}`
           : `the description changed in Linear since this file was fetched; ${again} and redo your change in the new file`,
@@ -502,7 +610,12 @@ const OPERATIONS: Record<WriteOp, Operation> = {
     },
   },
   commentCreate: {
-    check: async (client, w, maybeWritten) => (maybeWritten ? findComment(client, w) : null),
+    async check(client, w, maybeWritten) {
+      const posted = maybeWritten ? await findComment(client, w) : null;
+      if (posted) return posted;
+      notDeleted(await readIssue(client, String(w.input.issueId)));
+      return null;
+    },
     find: findComment,
     async prepare(client, w) {
       const input = { ...w.input, id: w.clientId };
@@ -530,9 +643,15 @@ const OPERATIONS: Record<WriteOp, Operation> = {
   },
 };
 
-/** An assignee is only ever changed at once, after a live look at who has the issue. */
-function noAssignee(w: Write): void {
-  if ("assigneeId" in w.input) throw new Failure("an assignee change is never queued");
+/** What a person may change by hand in the meantime, so it is changed at once or not at all. */
+const NEVER_LATE = ["stateId", "addedLabelIds", "removedLabelIds", "assigneeId"];
+
+function neverLate(w: Write): void {
+  if (w.op === "issueUpdate" && NEVER_LATE.some((field) => field in w.input)) {
+    throw new Failure(
+      "status and label changes are not sent later; look at the issue and make the change again",
+    );
+  }
 }
 
 /** Whether the change carries ids that were looked up by name and remembered. */
@@ -551,7 +670,7 @@ export async function deliver(client: LinearClient, w: Entry): Promise<Delivery>
   let rejected = false;
   const done = (returned: object): Delivery => ({ status: "done", returned, rejected });
   try {
-    noAssignee(w);
+    neverLate(w);
     const operation = OPERATIONS[w.op];
     for (let sends = 0; ; ) {
       const there = await operation.check(client, w, maybeWritten);
@@ -635,7 +754,7 @@ export async function sendWrite(
   ids: Ids,
   w: Change,
 ): Promise<Sent> {
-  noAssignee(w);
+  neverLate(w);
   const { id: workspace, away } = await writeWorkspace(ctx, ids);
   return ctx.state.lock(QUEUE_LOCK, async (): Promise<Sent> => {
     const waiting = queued(ctx.state).some((e) => e.workspace === workspace);
@@ -652,7 +771,10 @@ export async function sendWrite(
     }
     remove(ctx.state, entry);
     if (result.rejected && usesRememberedIds(w)) ids.forget();
-    if (result.status !== "done") throw result.error;
+    if (result.status !== "done") {
+      await noteRefusedWrite(ctx, w, result.error);
+      throw result.error;
+    }
     await recordText(ctx, w, result.returned);
     const made = (result.returned as { identifier?: string }).identifier;
     return { status: "done", ref: made ?? w.ref, returned: result.returned };
@@ -660,8 +782,9 @@ export async function sendWrite(
 }
 
 /**
- * An update that is never queued: one that changes the assignee. `build` reads what it needs
- * just before; if Linear is away or older writes wait, nothing is sent or stored.
+ * An update that is never queued: one that changes the status, a label or the assignee. `build`
+ * reads what it needs just before; if Linear is away or older writes wait, nothing is sent or
+ * stored. An empty input means that nothing is left to change.
  */
 export async function updateNow(
   ctx: Ctx,
@@ -675,6 +798,7 @@ export async function updateNow(
       throw new Failure("older changes are still waiting to be sent; nothing was changed");
     }
     const { ref, id, input, base, appended } = await beforeWrite(build);
+    if (Object.keys(input).length === 0) return { identifier: ref };
     try {
       const issue = (await mutate(
         client,
@@ -687,14 +811,20 @@ export async function updateNow(
       return issue;
     } catch (error) {
       if (!(error instanceof LinearError)) throw error;
-      if (error.kind === "rejected") {
-        if (usesRememberedIds({ input })) ids.forget();
+      // Refused, or the answer was lost: one look says what is true. It is never sent again.
+      if (error.kind === "rejected" || error.kind === "uncertain") {
+        if (error.kind === "rejected" && usesRememberedIds({ input })) ids.forget();
         const w: Write = { op: "issueUpdate", ref, what: "change", id, input, base };
         const there = await confirmed(OPERATIONS.issueUpdate, client, w, false);
         if (there) {
           await recordText(ctx, { base, appended }, there);
           return there as { identifier: string };
         }
+      }
+      if (error.kind === "uncertain") {
+        throw new Failure(
+          `the change to ${ref} did not arrive; look with devflow linear show ${ref} before you repeat it`,
+        );
       }
       if (error.kind === "unreachable") {
         throw new Failure(`nothing was queued or changed: ${error.message}`);

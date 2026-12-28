@@ -14,6 +14,9 @@ import {
   type Doc,
   documentsTitled,
   issueRef,
+  notDeleted,
+  noteRefused,
+  notRefusedBefore,
   QUEUED,
   readIssue,
   sendWrite,
@@ -32,10 +35,18 @@ function asIssue(where: string): string | null {
   }
 }
 
-async function parentOf(client: LinearClient, ids: Ids, where: string): Promise<Parent> {
+/** `toChange`: something will be stored there, so a deleted issue is refused. */
+async function parentOf(
+  client: LinearClient,
+  ids: Ids,
+  where: string,
+  toChange = false,
+): Promise<Parent> {
   const issue = asIssue(where);
   if (issue === null) return { projectId: await ids.project(where) };
-  return { issueId: (await readIssue(client, issue)).id };
+  const live = await readIssue(client, issue);
+  if (toChange) notDeleted(live);
+  return { issueId: live.id };
 }
 
 /** The one document of that title, or null when there is none. */
@@ -82,7 +93,7 @@ async function put(ctx: Ctx, where: string, title: string, file: string): Promis
   const { client, ids } = connect(ctx);
   await writeWorkspace(ctx, ids);
   const { parent, document } = await beforeWrite(async () => {
-    const parent = await parentOf(client, ids, where);
+    const parent = await parentOf(client, ids, where, true);
     return { parent, document: await theDocument(client, parent, where, title) };
   });
   const ref = `"${clean(title, 60)}"`;
@@ -105,10 +116,12 @@ async function put(ctx: Ctx, where: string, title: string, file: string): Promis
       );
     }
     if (known !== textHash(document.content)) {
+      await noteRefused(ctx, document.id, content, known);
       throw new Refusal(
         `${ref} changed in Linear since this file was fetched; run "doc get" into a new file and redo your change there`,
       );
     }
+    notRefusedBefore(ctx, document.id, content, known);
     id = document.id;
     hash = known;
   }

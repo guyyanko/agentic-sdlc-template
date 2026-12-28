@@ -298,7 +298,7 @@ const KINDS = [
   {
     name: "doc put",
     operation: UPDATE_DOC,
-    look: "WorkReadDocument",
+    look: "WriteReadDocument",
     ok: PUT_OK,
     refused: PUT_CHANGED,
     why: 'the document changed in Linear since this file was fetched; run "doc get" into a new file and redo your change there',
@@ -464,7 +464,8 @@ describe("a record that cannot be written after the write", () => {
     await queued(t, UPDATE_DOC, () => a.put("a.md"));
     // The next command cannot send the first either, so its own write joins the queue behind it.
     t.fake.fail({ operation: UPDATE_DOC, kind: "http_500", times: 2 });
-    expect((await a.run("set", "ACME-14", "+web")).out).toContain("queued");
+    a.write("note.md", "A made-up note");
+    expect((await a.run("comment", "ACME-14", "note.md")).out).toContain("queued");
     expect(queue(t)).toHaveLength(2);
     failOnce();
     const flush = await a.run("board").catch((e: Error) => e);

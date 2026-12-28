@@ -72,7 +72,8 @@ describe("the state folder", () => {
 
   it("holds only the fixed names", () => {
     const state = createState(fresh());
-    for (const name of ["ids", "issues", "queue", "rejected", "fetched"]) state.write(name, 1);
+    for (const name of ["ids", "issues", "queue", "rejected", "fetched", "refused"])
+      state.write(name, 1);
     expect(thrown(() => state.write("../x", 1)).message).toBe("no state file is called ../x");
     expect(thrown(() => state.read("other")).name).toBe("Failure");
   });
@@ -253,7 +254,8 @@ describe("fetched texts", () => {
     expect(left).toHaveLength(1000);
     expect(left.slice(-2)).toEqual([names[0], join(dir, "new.md")]);
     expect(left).not.toContain(names[1]);
-  });
+    // It writes 1,000 files: more than the 5 s default on a busy computer.
+  }, 60_000);
 
   it.each([
     ["the older form", { first: textHash("a") }],

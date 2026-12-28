@@ -1,7 +1,15 @@
 import type { Command, Ctx } from "../../core/context.ts";
 import { readInput, readInputFile } from "../../core/files.ts";
 import { knownKeys } from "../../core/key.ts";
-import { clean, Failure, hasKeyShape, ok, Refusal, UsageError } from "../../core/output.ts";
+import {
+  clean,
+  Failure,
+  hasKeyShape,
+  ok,
+  Refusal,
+  SetupRefusal,
+  UsageError,
+} from "../../core/output.ts";
 import { fetchedHash, textHash } from "../../core/state.ts";
 import { appendSection } from "../sections.ts";
 import {
@@ -10,6 +18,9 @@ import {
   connect,
   issueRef,
   type LiveIssue,
+  notDeleted,
+  noteRefused,
+  notRefusedBefore,
   QUEUED,
   readIssue,
   sendWrite,
@@ -17,9 +28,15 @@ import {
   writeWorkspace,
 } from "../write.ts";
 
-const FIELDS = ["state", "blocked-by", "assignee", "body", "section"];
+const FIELDS = ["state", "from", "blocked-by", "assignee", "holder", "body", "section"];
 
-function parse(args: string[]) {
+type StateWord = keyof Ctx["config"]["linear"]["states"];
+
+/** "A", "A or B", "A, B or C". */
+const either = (names: string[]) =>
+  names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
+
+function parse(ctx: Ctx, args: string[]) {
   const ref = issueRef(args[0]);
   const fields = new Map<string, string>();
   const add: string[] = [];
@@ -48,15 +65,28 @@ function parse(args: string[]) {
   if (assignee !== undefined && assignee !== "me" && assignee !== "none") {
     throw new UsageError("assignee is me or none");
   }
+  const holder = fields.get("holder");
+  if (holder !== undefined && holder !== "me") throw new UsageError("holder is me");
+  if (holder !== undefined && !fields.has("state")) throw new UsageError("holder needs state=");
   if (fields.has("body") && fields.has("section")) {
     throw new UsageError("body and section cannot go together");
   }
+  const from = fields.get("from");
+  if (from !== undefined && !fields.has("state")) throw new UsageError("from needs state=");
+  const { states } = ctx.config.linear;
+  const fromWords = [...new Set(from?.split(",") ?? [])].map((word) => {
+    if (Object.hasOwn(states, word)) return word as StateWord;
+    const allowed = Object.keys(states).join(", ");
+    throw new UsageError(`from ${clean(word, 40)} is unknown; allowed: ${allowed}`);
+  });
   const blocker = fields.get("blocked-by");
   return {
     ref,
     state: fields.get("state"),
+    from: fromWords.map((word) => states[word]),
     blocker: blocker === undefined ? undefined : issueRef(blocker),
     assignee,
+    holder,
     body: fields.get("body"),
     section: fields.get("section"),
     add: [...new Set(add)],
@@ -64,13 +94,15 @@ function parse(args: string[]) {
   };
 }
 
+const NOT_ME = 'the user of this key is not in "me", so nothing was changed';
+
 /** The new description and what it was made from, or nothing when it is not changed. */
-function describe(
+async function describe(
   ctx: Ctx,
   issue: LiveIssue,
   body: { text: string; file: string } | undefined,
   section: string | undefined,
-): { input: { description?: string }; base?: Change["base"]; appended?: true } {
+): Promise<{ input: { description?: string }; base?: Change["base"]; appended?: true }> {
   if (body === undefined && section === undefined) return { input: {} };
   const hash = textHash(issue.description);
   if (body !== undefined) {
@@ -81,10 +113,12 @@ function describe(
       );
     }
     if (known !== hash) {
+      await noteRefused(ctx, issue.id, body.text, known);
       throw new Refusal(
         `the description changed in Linear since this file was fetched; run "show ${issue.identifier} body" again and redo your change in the new file`,
       );
     }
+    notRefusedBefore(ctx, issue.id, body.text, known);
   }
   const description = body?.text ?? appendSection(issue.description ?? "", section as string);
   // A section carries the text from Linear with it, which readInput never saw. A key in it would
@@ -105,14 +139,17 @@ function describe(
 export const command: Command = {
   needsConfig: true,
   live: true,
-  usage: `  set ID [state="..."] [+label] [-label] [blocked-by=ID] [assignee=me|none]
+  usage: `  set ID [state="..." [from=A[,B]]] [+label] [-label] [blocked-by=ID] [assignee=me|none]
       [body=FILE | section=FILE]
   state: a word of devflow.config.json or the name in Linear; labels: names in Linear
+  from=A[,B] changes the state only when it is one of these now (words of devflow.config.json)
+  holder=me (with state=): refused when someone who is not "me" holds the issue
+  state, labels and assignee are changed at once or not at all, never later
   body=FILE replaces the description: FILE is the one "show ID body" wrote
   section=FILE adds a "## Name" section at its end
   Example: set ACME-14 state="In Progress" +web -db assignee=me section=plan.md`,
   async run(ctx, args) {
-    const asked = parse(args);
+    const asked = parse(ctx, args);
     const { ref, blocker, assignee } = asked;
     if (blocker === ref) throw new Refusal("an issue cannot block itself");
     const body = asked.body === undefined ? undefined : readInputFile(ctx, asked.body);
@@ -125,7 +162,7 @@ export const command: Command = {
 
     const { client, ids } = connect(ctx);
     await writeWorkspace(ctx, ids);
-    const plain = await beforeWrite(async () => {
+    const { plain, fromIds } = await beforeWrite(async () => {
       const stateId = stateName === undefined ? undefined : await ids.state(stateName);
       const found = await ids.labels([...asked.add, ...asked.remove]);
       const idsOf = (names: string[]) => [...new Set(names.map((n) => found.get(n) as string))];
@@ -134,11 +171,14 @@ export const command: Command = {
       if (added.some((id) => removed.includes(id))) {
         throw new UsageError("a label is both added and removed");
       }
-      return {
+      const fromIds: string[] = [];
+      for (const name of asked.from) fromIds.push(await ids.state(name));
+      const plain = {
         ...(stateId === undefined ? {} : { stateId }),
         ...(added.length === 0 ? {} : { addedLabelIds: added }),
         ...(removed.length === 0 ? {} : { removedLabelIds: removed }),
       };
+      return { plain, fromIds };
     });
 
     const done = [
@@ -153,41 +193,78 @@ export const command: Command = {
     let shown = ref;
     let waits = false;
 
-    if (assignee !== undefined) {
+    // A status, a label or an assignee: a person may change it too, so it is never sent later.
+    if (assignee !== undefined || Object.keys(plain).length > 0) {
       const issue = await updateNow(ctx, client, ids, async () => {
         const me = assignee === "me" ? await ids.viewer() : null;
         if (me !== null && !ctx.settings.me.includes(me.id)) {
-          throw new Refusal('the user of this key is not in "me", so nothing was changed');
+          throw new SetupRefusal(NOT_ME);
         }
-        const live = await readIssue(client, ref);
-        const has = live.assignee;
-        if (has !== null && !ctx.settings.me.includes(has.id)) {
-          throw new Refusal(`${live.identifier} is assigned to ${clean(has.displayName, 60)}`);
+        // The issue, and everything about it that can refuse: all on one look.
+        const look = async () => {
+          const live = await readIssue(client, ref);
+          notDeleted(live);
+          const has = live.assignee;
+          if (assignee !== undefined && has !== null && !ctx.settings.me.includes(has.id)) {
+            throw new Refusal(`${live.identifier} is assigned to ${clean(has.displayName, 60)}`);
+          }
+          if (asked.holder !== undefined && has !== null && !ctx.settings.me.includes(has.id)) {
+            // With a wrong "me" everyone is another person: that is the set-up, not the issue.
+            if (!ctx.settings.me.includes((await ids.viewer()).id)) throw new SetupRefusal(NOT_ME);
+            throw new Refusal(
+              `${live.identifier} is assigned to ${clean(has.displayName, 60)}; nothing was changed`,
+            );
+          }
+          return live;
+        };
+        let live = await look();
+        const change: { stateId?: string } & Record<string, unknown> = { ...plain };
+        if (fromIds.length > 0) {
+          let allowed = fromIds;
+          if (live.state.id !== change.stateId && !allowed.includes(live.state.id)) {
+            // These may be remembered ids of states that were replaced: a refusal must be about
+            // the issue, so they are read afresh first.
+            ids.forget();
+            change.stateId = await ids.state(stateName as string);
+            allowed = [];
+            for (const name of asked.from) allowed.push(await ids.state(name));
+            // A person may have moved or taken the issue while those were read.
+            live = await look();
+          }
+          if (live.state.id === change.stateId) {
+            delete change.stateId;
+            done[0] = `already ${stateName}`;
+          } else if (!allowed.includes(live.state.id)) {
+            const now = clean(live.state.name, 40);
+            throw new Refusal(
+              `${live.identifier} is ${now}, not ${either(asked.from)}; nothing was changed`,
+            );
+          }
         }
-        const text = describe(ctx, live, body, section);
+        const text = await describe(ctx, live, body, section);
         return {
           ref: live.identifier,
           id: live.id,
-          input: { ...plain, ...text.input, assigneeId: me?.id ?? null },
+          input: {
+            ...change,
+            ...text.input,
+            ...(assignee === undefined ? {} : { assigneeId: me?.id ?? null }),
+          },
           base: text.base,
           appended: text.appended,
         };
       });
       shown = issue.identifier;
     } else if (changes) {
-      let id = ref;
-      let text: ReturnType<typeof describe> = { input: {} };
-      if (body !== undefined || section !== undefined) {
-        const live = await beforeWrite(() => readIssue(client, ref));
-        id = live.id;
-        text = describe(ctx, live, body, section);
-      }
+      const live = await beforeWrite(() => readIssue(client, ref));
+      notDeleted(live);
+      const text = await describe(ctx, live, body, section);
       const sent = await sendWrite(ctx, client, ids, {
         op: "issueUpdate",
         ref,
         what: "change",
-        id,
-        input: { ...plain, ...text.input },
+        id: live.id,
+        input: text.input,
         ...(text.base === undefined ? {} : { base: text.base }),
         ...(text.appended ? { appended: true } : {}),
       });

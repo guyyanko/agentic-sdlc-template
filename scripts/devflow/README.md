@@ -1,8 +1,35 @@
-# devflow: a Linear board for agents
+# devflow: a request from start to finish, and a Linear board for agents
 
-A small command line that lets agents read and change a Linear board in short answers. It needs
-Node 24.2 or newer and nothing else. It is optional: a project works without it, and the template
-it comes from keeps its own board in local files.
+A small command line with two parts, both with short answers. It needs Node 24.2 or newer. The
+lifecycle commands are part of the method of the template it comes from (`/build` uses them). Linear
+is optional: without a `devflow.config.json` there is no board, and the lifecycle commands work from
+local files.
+
+## A request from start to finish
+
+The five commands drive `scripts/team/request.sh`, so they need it. Settings are needed only for
+Linear. `status` reads local files only.
+
+| What it does | Example |
+|---|---|
+| Can a request start here? With an id: which files another request changes too | `look` |
+| New branch, request folder and empty board; `--issue` claims the issue first | `start sign-in --kind feat --size small --issue ACME-14 --area web` |
+| Open requests, their tasks, what waits for you, the newest backlog lines | `status` |
+| List all that is not ready, else open or update the pull request | `publish 20260105-sign-in --title "feat(web): add sign-in"` |
+| After the merge: close, move follow-ups to the backlog, set the issue to Done | `finish 20260105-sign-in` |
+
+`publish --check` only checks; a large request adds `--milestone M1`. `finish` also takes
+`--milestone`, `--abandon`, `--no-pr` or `--handover`, and lists task branches left over. With a
+linked issue, `publish` moves it from In Progress to In Review.
+
+They never merge a pull request, push by themselves, or change a branch in a way `request.sh` does
+not. `finish` closes and removes nothing when the pull request was merged into another branch than
+`main`, when the branch has commits that are in neither the pull request nor `main`, or for
+`--no-pr` with such commits on anything but a spike. It sets the issue to Done once: run again, it
+leaves it alone. It leaves one that another open request names, and, when the request was closed
+before this run, one that someone else holds. If
+Linear cannot be asked because of the key or the settings, `publish` and `finish` answer `FAILED`
+after their main step: fix the cause and run the same command again.
 
 ## Install and update
 
@@ -16,10 +43,8 @@ again to update. It never touches `devflow.config.json`. A file in the copy that
 hand stops the update, with its name; put the file back (git has it) and run it again.
 
 It is a copy because Node does not run TypeScript inside `node_modules`, and committed files are
-there in every git worktree with no install step.
-
-A project's own type check, linter or formatter may need `scripts/devflow` left out. A type check
-that keeps it needs `allowImportingTsExtensions`.
+there in every git worktree with no install step. A project's own type check, linter or formatter
+may need `scripts/devflow` left out; a type check that keeps it needs `allowImportingTsExtensions`.
 
 ## Settings
 
@@ -41,8 +66,8 @@ repository. Never paste it into a chat.
 
 ## Commands
 
-Run them as `bash scripts/devflow/devflow.sh <command>`; `--help` on any one shows its options.
-Text that is sent to Linear always comes from a file.
+Run all commands as `bash scripts/devflow/devflow.sh <command>`; `--help` on any one shows its
+options. Text that is sent to Linear always comes from a file.
 
 | Command | Example |
 |---|---|
@@ -62,6 +87,17 @@ Text that is sent to Linear always comes from a file.
 | Finish a project | `linear project complete "Harbor"` |
 | Create the missing labels | `linear setup --check`, then `linear setup` |
 | Copy devflow into a project | `install ../acme-app` |
+
+`claim` refuses an issue that one of your accounts holds and that is in progress: another agent
+may be on it. Add `--again` only to go on with your own work.
+
+`set ACME-14 state=inReview from=inProgress` changes the status only when it is one of `from=`
+(words of `linear.states`, commas between) at that moment. An issue that has the new status already
+keeps it; with any other status the whole command is refused. With `holder=me` it is also refused
+when someone who is not "me" holds the issue.
+
+An issue in Linear's trash is deleted: `show` says so; `claim`, `set`, `comment`, `doc put` and
+changes that waited for it are refused. `doc get` still works.
 
 To replace a description or a document, change the file that `show ID body` or `doc get` saved,
 and send that same file. A copy, or a text that changed in Linear since, is refused: fetch it
@@ -84,19 +120,26 @@ stderr. Long text goes to a file under `.build/devflow`, and its path is printed
 
 ## Live, the copy and the queue
 
-`board`, `next`, `claim` and everything that changes something ask Linear at that moment. `find`
+`board`, `next`, `claim` and everything that changes something ask Linear at that moment. A command
+that reaches Linear, `look` too, also sends the changes that wait in the queue. `find`
 searches a local copy, refreshed first, and says so when it could not be. `show` uses the copy only
 when Linear cannot be reached, and says so; blockers and comments are then unknown.
 
-When Linear cannot be reached, a change may answer `OK ... queued`. It is kept on this computer
-and sent by the next command that reaches Linear. Do not repeat it. `claim`, `assignee=`, `setup`
-and `project complete` are never queued. A queued change that Linear or a rule refuses later is
-moved to `rejected.json` in the state folder, `~/.local/state/devflow/<name>`, with a line saying
-why. Read it, then make the change again by hand or let it go. A change that waits for another
-workspace than the key opens is left alone.
+A status or label change (`state=`, `+label`, `-label`), `claim`, `assignee=`, `setup` and
+`project complete` are never queued: each is made at once or not at all, so it cannot undo what a
+person did in the meantime. After `FAILED`, look at the issue before you repeat it.
+
+Other changes may answer `OK ... queued` when Linear cannot be reached. They are kept on this
+computer and sent by the next command that reaches Linear; do not repeat them. One refused later
+moves to `rejected.json` in `~/.local/state/devflow/<name>`, with the reason: make it again by
+hand or let it go. A change that waits for another workspace than the key opens is left alone.
 
 ## Limits
 
+- Two claims can still both win from two computers, or two state folders, with one key at the
+  same moment. `set assignee=me` is not a claim.
+- A text that was refused is refused again, but not once it was edited. So never copy an old file
+  over a fetched one.
 - Linear cannot write "only if unchanged". devflow looks just before it writes, so a change made
   in that moment can still be lost, and so can one by another agent that sends the same file.
 - Not confirmed by Linear's documents: whether a comment or a blocker changes an issue's "updated"

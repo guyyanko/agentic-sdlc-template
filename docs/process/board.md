@@ -1,10 +1,7 @@
 # The board: task tracking in local files
 
 ## Summary
-- Work is tracked in files on the computer that does it. No outside tracker is needed.
-- Each request has one folder, `.build/requests/<id>/`: what was asked, the plan, the tasks, the reviews, and `board.md`, the big picture.
-- One backlog, `.build/backlog.md`, holds what was noticed and not yet done, for all requests.
-- Git holds what is final: the code, `docs/decisions.md`, the architecture, design and product docs. The pull request is the record of a request.
+- Work is tracked in local files (section 1).
 - Only the coordinator edits `board.md`, `needs-user.md`, `request.md` and the backlog. Every other role writes only its own file.
 - `.build/` is git-ignored. It stays on this computer and is never committed.
 
@@ -18,8 +15,6 @@ This page says what is written where and when. The mechanics of `/build`, and th
 | One request, the big picture | `board.md`, `needs-user.md`, `request.md` in the request folder | Tasks and their status, what waits for the person, what was asked |
 | One request, the detail | The other files of the request folder | The plan, briefs, reports, reviews, check logs |
 | What is final | Git | The code, `docs/decisions.md`, `docs/architecture.md`, `docs/design/`, `docs/product/` |
-
-A request's id is the day it started plus a slug (`20260105-sign-in`). Its kind, size and areas are words in `request.md` and the plan.
 
 ## 2. What is written where
 
@@ -40,12 +35,10 @@ Paths are inside the request folder.
 | A review | `reviews/T<n>-r<k>.md` (`templates/review.md`) | Reviewer |
 | Verify, the product walk | `verify.md`, `walk.md`, `walk/`; their results go into the pull request body | Gate-checker or reviewer, product walker |
 | Spike findings | `findings.md` | Gate-checker |
-| An out-of-scope finding | `follow-ups.md`, one line each | Reviewers and gate-checkers |
+| An out-of-scope finding | `follow-ups.md`, one `- ` line each | Reviewers and gate-checkers |
 | A hand-off to the next session | `handoffs/<n>.md` (`templates/handoff.md`) | Coordinator |
 | Large requests: fixed decisions, milestones, work packages | `fixed-decisions.md`, `milestones/M<n>.md`, `wp/WP-<n>.md` | Lead planner |
 | The pull request | `pr.md` (`templates/pr-body.md`), then GitHub. Its body ends with `Request: <id>` | Coordinator |
-
-A planning role (product manager, UX designer, lead planner) puts its questions for the person in its report. The coordinator turns each into a `needs-user.md` block.
 
 Never write a secret, a token or `.env` content into any of these files.
 
@@ -55,24 +48,24 @@ Keep the board true after each step. A board that lags is worse than none.
 
 | Moment | Update |
 |---|---|
-| The request starts (`request.sh new`) | Write `request.md`; start `board.md` |
+| The request starts (`devflow start`, which makes an empty `board.md`) | Write `request.md` |
 | The person answers a question | `request.md`, under questions and answers |
 | The plan is ready | Fill the task table in `board.md` from the plan: every task `todo` |
 | A developer starts | The task is `dev`, with its branch |
 | A review starts | The task is `review`; add one to its rounds |
 | A task merges (`RESULT … MERGED`) | The task is `merged` |
 | A task fails after its re-plan, or waits on the person | The task is `failed` or `blocked` |
-| A re-plan or a fix brief | Add the new task's row |
+| A re-plan or a fix brief | Add the new task's row; after a re-plan, mark the old row `replaced` |
 | A person is needed | A block in `needs-user.md`, and every step written out in the chat |
 | The person says it is done | Tick the box |
 | A large request: a work package or a gate moves | Its row in the work-package or gate table |
-| Close | Move each line of `follow-ups.md` to `.build/backlog.md`, naming its request |
+| Close | `devflow finish` moves each `- ` line of `follow-ups.md` to `.build/backlog.md`, naming its request |
 
 `meta` holds the request's own status and is written by `request.sh`, never by hand: `triage planning waiting_go running needs_user verifying pr_open done cancelled handed_over`. Set one with `request.sh mark <id> <status>`; the table of when is in [protocol.md](protocol.md) section 12.
 
 ## 4. `board.md`
 
-One table. The statuses are `todo`, `dev`, `review`, `merged`, `failed`, `blocked`.
+One table. The statuses are `todo`, `dev`, `review`, `merged`, `failed`, `blocked`, `replaced` (a task that a re-plan replaced).
 
 ```
 # Board: <id>
@@ -108,14 +101,4 @@ A work package uses the same words: `dev` is planning or building, `review` is a
 
 ## 5. The lifecycle of a request
 
-1. **Intake.** `/build <words>`. The coordinator decides kind and size, runs `request.sh new`, and writes `request.md`.
-2. **Spec and design** (features people will see): `spec.md`, `design.md`.
-3. **Plan.** `plan.md` and the briefs. For medium and large the person says "go" in the session.
-4. **Build, review, integrate.** `board.md` follows each step; the branch is pushed after each merged task.
-5. **Verify, product walk, specialists.** Their results go into the pull request body.
-6. **Pull request.** Its body ends with `Request: <id>`.
-7. **Merge and close.** `request.sh close <id>`: the branch is removed, follow-ups move to the backlog. The next request starts from a fresh `main`.
-
-Large requests add milestones and work packages; `ORCHESTRATE.md` runs them.
-
-`/build status` shows all of this in plain words: `request.sh status`, the unticked items of each `needs-user.md`, and the top of the backlog.
+The steps are in [README.md](README.md), "The flow in 8 steps"; `ORCHESTRATE.md` adds milestones and work packages for large requests. `/build status` shows where every request stands, from `devflow status` ([protocol.md](protocol.md) section 9).

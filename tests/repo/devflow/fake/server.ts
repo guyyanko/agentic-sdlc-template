@@ -33,7 +33,8 @@ export type FakeLinear = {
     authorization: string | null;
   }[];
   fail(f: Fault): void;
-  before(operation: string, change: (w: World) => void): void;
+  /** Runs before the next `operation` is answered. A promise holds that answer back. */
+  before(operation: string, change: (w: World) => unknown): void;
   close(): Promise<void>;
 };
 
@@ -256,6 +257,8 @@ function resolvers(w: World) {
   const issueView = (i: Issue): object => ({
     ...i,
     identifier: identifier(i),
+    // Linear gives null, not false, for an issue that is not in its trash.
+    trashed: i.trashed ? true : null,
     priorityLabel: PRIORITY[i.priority],
     url: url(`issue/${identifier(i)}`),
     branchName: identifier(i).toLowerCase(),
@@ -493,6 +496,7 @@ function resolvers(w: World) {
         completedAt: null,
         canceledAt: null,
         archivedAt: null,
+        trashed: false,
       };
       checkIssue(issue);
       checkLabels(teamId, issue.labelIds, issue.labelIds);
@@ -718,7 +722,7 @@ const error = (message: string, type: string, code = type.toUpperCase().replaceA
 export async function startFakeLinear(world: World = acmeWorld()): Promise<FakeLinear> {
   const root = resolvers(world);
   const faults: Fault[] = [];
-  const hooks: { operation: string; change: (w: World) => void }[] = [];
+  const hooks: { operation: string; change: (w: World) => unknown }[] = [];
 
   function takeFault(operation: string): Fault | undefined {
     const at = faults.findIndex((f) => f.operation === undefined || f.operation === operation);
@@ -770,7 +774,7 @@ export async function startFakeLinear(world: World = acmeWorld()): Promise<FakeL
     }
     for (let at = hooks.findIndex((h) => h.operation === operation); at >= 0; ) {
       const [hook] = hooks.splice(at, 1);
-      hook?.change(world);
+      await hook?.change(world);
       at = hooks.findIndex((h) => h.operation === operation);
     }
 

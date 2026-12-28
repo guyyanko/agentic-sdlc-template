@@ -18,7 +18,9 @@ import {
   withSaved,
 } from "./examples.ts";
 
-afterAll(cleanup);
+// Over 1,000 folders, made by tests that run at once, so they cannot be removed after each test.
+// Removing them takes seconds, and more on a busy computer.
+afterAll(cleanup, 120_000);
 
 /** Joined here so that no scanner takes it for a real key. */
 const KEY = ["lin", "api", "x".repeat(40)].join("_");
@@ -145,19 +147,34 @@ describe("the search for the key", () => {
   });
 });
 
+/** Three runs of one example at most, each a few seconds on a busy computer. */
+const LIMIT = 180_000;
+
+/** The fault-free run of each example, made once: it says which request is the last one. */
+const goodRuns = new Map<Example, Promise<Outcome>>();
+function well(example: Example): Promise<Outcome> {
+  const run = goodRuns.get(example) ?? once(example);
+  goodRuns.set(example, run);
+  return run;
+}
+
+// A test for each example and fault, so that each has its own limit. By fault first: the tests
+// that run at once then make the fault-free runs of different examples, not wait for one.
+const PAIRS = KINDS.flatMap((kind) =>
+  EXAMPLES.map((e) => [e.args.join(" ").slice(0, 60), kind, e] as const),
+);
+
 describe("the key, for each command, once well and once for each fault of the fake", () => {
-  it.concurrent.each(EXAMPLES.map((e) => [e.args.join(" ").slice(0, 60), e] as const))(
-    "is in no output and no file after %s",
-    async (_, example) => {
-      const good = await once(example);
+  it.concurrent.each(PAIRS)(
+    "is in no output and no file after %s, when all goes well and with %s",
+    async (_, kind, example) => {
+      const good = await well(example);
       if (good.skipped) return;
       const last = good.operations.at(-1);
-      for (const kind of KINDS) {
-        // Every request fails, and then only the last one of a good run: for a write, the write.
-        await once(example, { kind, times: 1000 });
-        if (last !== undefined) await once(example, { kind, times: 1000, operation: last });
-      }
+      // Every request fails, and then only the last one of a good run: for a write, the write.
+      await once(example, { kind, times: 1000 });
+      if (last !== undefined) await once(example, { kind, times: 1000, operation: last });
     },
-    120_000,
+    LIMIT,
   );
 });

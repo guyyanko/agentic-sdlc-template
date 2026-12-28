@@ -13,6 +13,7 @@ import {
   issue,
   notBuilt,
   rig,
+  STUBS,
   uid,
   type World,
   withSaved,
@@ -114,11 +115,26 @@ describe("the measure itself", () => {
   });
 
   it("reads the names from the help and finds an example for each", () => {
-    expect(commandNames()).toHaveLength(13);
+    expect(commandNames()).toHaveLength(18);
     const known = new Set(EXAMPLES.map((e) => e.command));
     expect(commandNames().filter((name) => !known.has(name))).toEqual([]);
     const more = `${LINEAR_HELP}\n  release NAME`;
     expect(commandNames(HELP, more).filter((name) => !known.has(name))).toEqual(["linear release"]);
+  });
+});
+
+describe("the skip of a stub", () => {
+  it("fires only on exactly the answer of a stub", () => {
+    expect(notBuilt({ out: "FAILED not built yet\n" })).toBe(true);
+    for (const out of [
+      "FAILED not built yet: the rest\n",
+      "a line\nFAILED not built yet\n",
+      "REFUSED not built yet\n",
+      "OK done\n",
+      "",
+    ]) {
+      expect(notBuilt({ out }), out).toBe(false);
+    }
   });
 });
 
@@ -146,12 +162,18 @@ describe("every command on a large world", () => {
         const before = [];
         for (const args of example.before ?? []) {
           const set = await r.run(args);
-          if (notBuilt(set)) return;
+          if (notBuilt(set)) {
+            expect(STUBS, "only these may be left out").toContain(example.command);
+            return;
+          }
           expect(set.code, set.out).toBe(0);
           before.push(set);
         }
         const run = await r.run(withSaved(r.cwd, example.args, before));
-        if (notBuilt(run)) return;
+        if (notBuilt(run)) {
+          expect(STUBS, "only these may be left out").toContain(example.command);
+          return;
+        }
         // An example that fails measures nothing. setup --check answers 0 here: nothing is missing.
         expect(run.code, `${run.out}${run.err}`).toBe(0);
         expect(problems(example.kind, run.out)).toEqual([]);

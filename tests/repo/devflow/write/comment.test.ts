@@ -53,6 +53,8 @@ describe("comment", () => {
     expect(run.out).toBe("FAILED Linear refused: Entity not found: Issue\n");
     expect(t.state("queue")).toEqual([]);
     expect(t.state("rejected")).toEqual([]);
-    expect(t.writes()).toEqual(["WriteCommentCreate"]);
+    // The look before the post is what finds that there is no such issue.
+    expect(t.writes()).toEqual([]);
+    expect(t.fake.requests.map((r) => r.operation)).toContain("WriteReadIssue");
   });
 });

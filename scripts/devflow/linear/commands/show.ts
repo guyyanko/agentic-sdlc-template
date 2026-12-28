@@ -67,6 +67,9 @@ function print(
   const { assignee, parent, project, milestone } = issue;
   const me = assignee !== null && ctx.settings.me.includes(assignee.id.toLowerCase());
   line(`${issue.identifier} ${issue.title}`);
+  // A deleted issue is archived too, so only the one line.
+  if (issue.trashed) line("deleted: yes, it is in Linear's trash");
+  else if (issue.archivedAt !== null) line("archived: yes");
   line(`state: ${issue.state.name}`);
   line(`assignee: ${assignee === null ? "nobody" : `${assignee.name}${me ? " (you)" : ""}`}`);
   line(`labels: ${labelNames(issue) || "none"}`);
@@ -79,6 +82,13 @@ function print(
   if (live !== null) line(`web: ${live.url}`);
   line(`sections: ${sectionList(issue.description, live?.comments ?? [])}`);
   line(`comments: ${live === null ? "unknown" : live.comments.length}`);
+}
+
+/** Read, and say on stderr when the issue is deleted: its text reads like any other. */
+async function readNoted(ctx: Ctx, client: LinearClient, id: string): Promise<Issue> {
+  const issue = await readIssue(client, id);
+  if (issue.trashed) ctx.err(answer(`note: ${issue.identifier} is deleted in Linear`));
+  return issue;
 }
 
 async function summary(ctx: Ctx, client: LinearClient, id: string): Promise<void> {
@@ -103,7 +113,7 @@ async function summary(ctx: Ctx, client: LinearClient, id: string): Promise<void
 
 async function section(ctx: Ctx, client: LinearClient, id: string, name: string): Promise<void> {
   const { sections } = ctx.config.linear;
-  const issue = await readIssue(client, id);
+  const issue = await readNoted(ctx, client, id);
   const inDescription = getSection(issue.description ?? "", name, sections);
   if (inDescription !== null) {
     printCapped(ctx, `${issue.identifier} ${name} from the description`, inDescription);
@@ -123,7 +133,7 @@ async function section(ctx: Ctx, client: LinearClient, id: string, name: string)
 }
 
 async function body(ctx: Ctx, client: LinearClient, id: string): Promise<void> {
-  const issue = await readIssue(client, id);
+  const issue = await readNoted(ctx, client, id);
   // A new file each time: what is recorded for it is never renewed by another read.
   const name = `${issue.identifier}-body-${ctx.newId().slice(0, 8)}`;
   const path = writeText(ctx, name, issue.description ?? "");

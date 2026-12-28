@@ -184,6 +184,7 @@ type Issue {
   completedAt: DateTime
   canceledAt: DateTime
   archivedAt: DateTime
+  trashed: Boolean
   labelIds: [String!]!
   team: Team!
   state: WorkflowState!

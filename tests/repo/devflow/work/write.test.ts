@@ -27,21 +27,26 @@ const comment: Entry = {
 };
 const fail = (kind: LinearError["kind"]) => new LinearError(kind, `made up: ${kind}`);
 const none = { comments: { nodes: [] } };
+/** The look at the issue before a comment is posted. */
+const live = { issue: { identifier: "ACME-14", trashed: null } };
 
 describe("a create whose answer was lost", () => {
   it("stays queued when the resend is refused and the second look-up fails", async () => {
-    const client = scripted(fail("uncertain"), none, fail("rejected"), fail("uncertain"));
+    const lost = [live, fail("uncertain"), none, live, fail("rejected"), fail("uncertain")];
+    const client = scripted(...lost);
     expect(await deliver(client, comment)).toMatchObject({ status: "keep", maybeWritten: true });
     expect(client.asked).toEqual([
+      "WriteReadIssue",
       "WriteCommentCreate",
       "WriteFindComment",
+      "WriteReadIssue",
       "WriteCommentCreate",
       "WriteFindComment",
     ]);
   });
 
   it("is refused when the second look-up finds nothing", async () => {
-    const client = scripted(fail("uncertain"), none, fail("rejected"), none);
+    const client = scripted(live, fail("uncertain"), none, live, fail("rejected"), none);
     expect(await deliver(client, comment)).toMatchObject({ status: "refused" });
   });
 });

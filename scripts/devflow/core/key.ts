@@ -11,7 +11,7 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { Refusal } from "./output.ts";
+import { SetupRefusal } from "./output.ts";
 import { configHome } from "./settings.ts";
 
 const MAX_BYTES = 1024;
@@ -37,9 +37,9 @@ function fileName(env: NodeJS.ProcessEnv): string {
 
 function check(raw: string, where: string): string {
   const key = raw.trim();
-  if (key === "") throw new Refusal(`no Linear key: ${where} is empty`);
+  if (key === "") throw new SetupRefusal(`no Linear key: ${where} is empty`);
   if (!VISIBLE.test(key)) {
-    throw new Refusal(`${where} must hold the key alone, on one line of plain characters`);
+    throw new SetupRefusal(`${where} must hold the key alone, on one line of plain characters`);
   }
   return key;
 }
@@ -77,25 +77,27 @@ function fromFile(env: NodeJS.ProcessEnv, cwd: string): string {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-      throw new Refusal(`no Linear key: save it as one line in ${where}, then chmod 600 that file`);
+      throw new SetupRefusal(
+        `no Linear key: save it as one line in ${where}, then chmod 600 that file`,
+      );
     }
-    throw new Refusal(`${where} cannot be opened`);
+    throw new SetupRefusal(`${where} cannot be opened`);
   }
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile()) throw new Refusal(`${where} is not a regular file`);
-    if (stat.uid !== process.getuid?.()) throw new Refusal(`${where} belongs to another user`);
+    if (!stat.isFile()) throw new SetupRefusal(`${where} is not a regular file`);
+    if (stat.uid !== process.getuid?.()) throw new SetupRefusal(`${where} belongs to another user`);
     if ((stat.mode & 0o077) !== 0) {
-      throw new Refusal(`others on this computer can open ${where}: run chmod 600 on it`);
+      throw new SetupRefusal(`others on this computer can open ${where}: run chmod 600 on it`);
     }
-    if (stat.size >= MAX_BYTES) throw new Refusal(`${where} is too large to be a key (1 KB)`);
+    if (stat.size >= MAX_BYTES) throw new SetupRefusal(`${where} is too large to be a key (1 KB)`);
     const real = existsSync(path) ? realpathSync.native(path) : null;
     const same = real === null ? null : statSync(real);
     if (real === null || same?.ino !== stat.ino || same.dev !== stat.dev) {
-      throw new Refusal(`${where} changed while it was read; try again`);
+      throw new SetupRefusal(`${where} changed while it was read; try again`);
     }
     if (inRepository(dirname(real))) {
-      throw new Refusal(`${where} is inside a git repository; move the key out of it`);
+      throw new SetupRefusal(`${where} is inside a git repository; move the key out of it`);
     }
     return check(readUpTo(fd, MAX_BYTES), where);
   } finally {

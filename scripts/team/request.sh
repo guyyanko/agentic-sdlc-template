@@ -43,9 +43,13 @@ Usage: request.sh <command> ...
                                            (prints OLD_TIP=<sha> for task branches still in flight)
   close <id> [--abandon | --no-pr | --handover]
                                            back to main (or detached at origin/main when another worktree has main)
-                                           and drop the local branch. Default: the PR merged. --abandon: give up (an
-                                           open PR is closed). --no-pr: a spike that ends with findings. These three
-                                           also delete origin's build/<id> and give back this request's claims.
+                                           and drop the local branch. Default: the PR merged into main; refused when
+                                           build/<id>, here or on origin, has commits that PR did not have and main
+                                           does not have (a late merge of main that adds nothing is fine).
+                                           --abandon: give up (an open PR is closed). --no-pr: a spike that ends
+                                           with findings; any other kind is refused while build/<id> has commits main
+                                           does not have. These three also delete origin's build/<id> and give back
+                                           this request's claims.
                                            --handover: the other builder takes it; origin's build/<id> must hold
                                            exactly this checkout's tip, and stays.
   record-pass <id> <task>                  reviewer, in its own clean worktree after a passing pnpm check: record the tree
@@ -758,15 +762,17 @@ cmd_pr() {
     *) res "$id PUSH_FAILED"; exit 1 ;;
   esac
   if dry; then
-    echo "DRY-RUN gh pr view $rb --json url,state"
+    echo "DRY-RUN gh pr view $rb --json url,state,baseRefName"
     echo "DRY-RUN gh pr create --base main --head $rb --title $title --body-file $body"
     res "$id DRY_RUN"
     exit 0
   fi
-  view=$(gh pr view "$rb" --json url,state 2>/dev/null)
+  view=$(gh pr view "$rb" --json url,state,baseRefName 2>/dev/null)
   pstate=$(printf '%s' "$view" | jget state)
   url=$(printf '%s' "$view" | jget url)
   if [ "$pstate" = "OPEN" ]; then
+    need_into_main "$id" "$view" "Its pull request is open into another branch. Change its base to main on GitHub, then run this again." \
+      "GitHub did not say which branch the open pull request goes into, so it was not changed. Change its base to main on GitHub if it is another one, then run this again."
     gh pr edit "$rb" --title "$title" --body-file "$body" >/dev/null || { res "$id PR_FAILED"; exit 1; }
   else
     url=$(gh pr create --base main --head "$rb" --title "$title" --body-file "$body" | tail -1)
@@ -899,8 +905,117 @@ cmd_mark() {
 # ---- next / close ----
 PR_VIEW=""
 pr_state() { # id -> 0 with PR_VIEW set to gh's JSON; 1 when gh failed or said nothing
-  PR_VIEW=$(gh pr view "build/$1" --json state,headRefOid 2>/dev/null) || return 1
+  PR_VIEW=$(gh pr view "build/$1" --json state,headRefOid,baseRefName 2>/dev/null) || return 1
   [ -n "$(printf '%s' "$PR_VIEW" | jget state)" ]
+}
+# Whether the merged pull request, whose head is $2, held commit $1 (squash-merged, so main cannot tell).
+# 0: it did; 1: it did not; 2: cannot be found out (no head in gh's answer, or the head cannot be fetched).
+pr_head_holds() { # sha head
+  [[ "$2" =~ ^[0-9a-f]{40}$ ]] || return 2
+  [ "$1" != "$2" ] || return 0
+  # GitHub's "Update branch" adds a merge on top of ours before the PR merges, so ours may be behind the head.
+  git fetch -q origin "$2" >/dev/null 2>&1
+  git cat-file -e "$2^{commit}" 2>/dev/null || return 2
+  git merge-base --is-ancestor "$1" "$2" 2>/dev/null || return 1
+}
+close_refused() { # id word line -> exits
+  res "$1 REFUSED $2"
+  err "$3"
+  exit 1
+}
+# Exits unless the pull request that gh described goes into main: merged into another branch, it brought main nothing.
+need_into_main() { # id json how-to-go-on [what-to-say-without-a-base]
+  local base=""
+  base=$(printf '%s' "$2" | jget baseRefName)
+  [ "$base" != main ] || return 0
+  [ -n "$base" ] || close_refused "$1" no_pr_base "${4:-GitHub did not say which branch the pull request goes into, so nothing was removed. Run it again when GitHub answers.}"
+  close_refused "$1" pr_not_into_main "$3"
+}
+into_main_advice() { # id
+  echo "The pull request was merged into another branch than main, so nothing was removed. Open one into main with request.sh pr $1, merge it, then run this again."
+}
+# 0 when commit $1 is a merge that adds nothing: its content is that of a parent which is on $2 (main).
+adds_nothing() { # sha main
+  local tree="" p="" parents=()
+  parents=($(git rev-parse "$1^@"))
+  [ "${#parents[@]}" -ge 2 ] || return 1
+  tree=$(git rev-parse "$1^{tree}")
+  for p in "${parents[@]}"; do
+    if [ "$(git rev-parse "$p^{tree}")" = "$tree" ] && git merge-base --is-ancestor "$p" "$2" 2>/dev/null; then return 0; fi
+  done
+  return 1
+}
+CHECKED_LOCAL="" CHECKED_REMOTE="" # what close_keeps_work found build/<id> to be; only that may be deleted
+# Exits unless deleting build/<id>, here and on origin, loses nothing: every commit of it was in the merged pull
+# request, or is on main already (as after `next`, before anything new), or is a merge of main that adds nothing.
+# With --no-pr there is no pull request: head is empty.
+close_keeps_work() { # id head [no-pr]
+  local id=$1 head=$2 nopr=${3:-} rb="build/$1" main=main lsha="" rsha="" out="" sha="" where="" rc=0 newer="" c=""
+  local not=()
+  lsha=$(git rev-parse -q --verify "refs/heads/$rb")
+  if has_origin; then
+    main=refs/remotes/origin/main
+    out=$(git ls-remote --heads origin "refs/heads/$rb") || { res "$id FETCH_FAILED"; exit 1; }
+    rsha=$(printf '%s\n' "$out" | awk '{print $1}' | head -1)
+    if [ -n "$rsha" ] && ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+      git fetch -q origin "refs/heads/$rb" || { res "$id FETCH_FAILED"; exit 1; }
+    fi
+  fi
+  not=("$main")
+  [ -z "$head" ] || not+=("$head")
+  for where in here "on origin"; do
+    if [ "$where" = here ]; then sha=$lsha; else sha=$rsha; fi
+    [ -n "$sha" ] || continue
+    if [ -z "$nopr" ]; then
+      rc=0
+      pr_head_holds "$sha" "$head" || rc=$?
+      [ "$rc" != 0 ] || continue
+      if [ "$rc" = 2 ]; then
+        if [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+          close_refused "$id" pr_head_missing "The merged pull request's head $head cannot be fetched, so nothing was removed. Run it again when GitHub answers."
+        fi
+        close_refused "$id" no_pr_head "GitHub did not say which commit was merged, so nothing was removed. Run it again when GitHub answers."
+      fi
+    fi
+    newer=$(git rev-list "$sha" --not "${not[@]}" 2>/dev/null) || { res "$id FETCH_FAILED"; exit 1; }
+    for c in $newer; do
+      adds_nothing "$c" "$main" && continue
+      [ -z "$nopr" ] || close_refused "$id" unmerged_commits "--no-pr is for a spike. Commits $where are not in main; nothing was removed. Open a pull request: request.sh pr $id"
+      close_refused "$id" unmerged_commits "$rb has unmerged commits $where; nothing was removed. Open a pull request: request.sh pr $id"
+    done
+  done
+  CHECKED_LOCAL=$lsha CHECKED_REMOTE=$rsha
+}
+close_moved() { # id where removed -> exits
+  close_refused "$1" branch_moved "build/$1 got new commits $2 while it was being closed, so it was not deleted there. Already removed: $3. Look at the new commits, then run the same close again."
+}
+# Deletes build/<id> only while it is still what close_keeps_work checked: each deletion is one step that git refuses
+# when the branch has moved. Origin's goes first, so that a moved branch there leaves everything. Sets CLOSE_KEPT.
+close_delete_checked() { # id
+  local id=$1 rb="build/$1" ref="refs/heads/build/$1" out="" now="" removed=nothing
+  CLOSE_KEPT=""
+  if has_origin; then
+    if [ -n "$CHECKED_REMOTE" ] && run git push -q --force-with-lease="$ref:$CHECKED_REMOTE" origin ":$ref"; then
+      echo "deleted origin's $rb"
+      removed="origin's $rb"
+    else
+      # Nothing was there to delete, or the deletion failed: GitHub may have deleted it, or it moved.
+      out=$(git ls-remote --heads origin "$ref") || { res "$id FETCH_FAILED"; exit 1; }
+      now=$(printf '%s\n' "$out" | awk '{print $1}' | head -1)
+      if [ -n "$now" ]; then
+        [ "$now" = "$CHECKED_REMOTE" ] || close_moved "$id" "on origin" nothing
+        err "Note: could not delete origin's $rb."
+      fi
+    fi
+  fi
+  git rev-parse -q --verify "$ref" >/dev/null || return 0
+  # update-ref would delete a branch that another worktree has checked out, which `git branch -D` does not.
+  if [ -z "$(wt_of "$rb")" ] && [ -n "$CHECKED_LOCAL" ] && git update-ref -d "$ref" "$CHECKED_LOCAL" 2>/dev/null; then
+    git config --remove-section "branch.$rb" 2>/dev/null
+    return 0
+  fi
+  [ "$(git rev-parse -q --verify "$ref")" = "$CHECKED_LOCAL" ] || close_moved "$id" here "$removed"
+  CLOSE_KEPT=" branch_kept"
 }
 cmd_next() {
   local id=${1:-} rb="" pstate="" head="" old=""
@@ -913,15 +1028,9 @@ cmd_next() {
   pstate=$(printf '%s' "$PR_VIEW" | jget state)
   head=$(printf '%s' "$PR_VIEW" | jget headRefOid)
   if [ "$pstate" != "MERGED" ]; then res "$id REFUSED pr_not_merged"; exit 1; fi
+  need_into_main "$id" "$PR_VIEW" "$(into_main_advice "$id")"
   old=$(git rev-parse -q --verify "refs/heads/$rb")
-  if [ "$head" != "$old" ]; then
-    # GitHub's "Update branch" adds a merge on top of ours before the PR merges: fine when all of ours is in it.
-    [[ "$head" =~ ^[0-9a-f]{40}$ ]] && git fetch -q origin "$head" >/dev/null 2>&1
-    if [ -z "$old" ] || ! git merge-base --is-ancestor "$old" "$head" 2>/dev/null; then
-      res "$id REFUSED head_mismatch"
-      exit 1
-    fi
-  fi
+  if ! pr_head_holds "$old" "$head"; then res "$id REFUSED head_mismatch"; exit 1; fi
   git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" || { res "$id FETCH_FAILED"; exit 1; }
   # Origin's build/<id> holds the merged PR's head: the first push after this may replace exactly that.
   [ -d "$(push_dir "$id")" ] && echo "$head" > "$(push_dir "$id")/last-push"
@@ -950,7 +1059,7 @@ cg_calls() { # id
   return 0
 }
 cmd_close() {
-  local id=${1:-} mode=merged x="" rb="" lsha="" rsha="" out="" st="" kept=""
+  local id=${1:-} mode=merged x="" rb="" lsha="" rsha="" out="" st="" kept="" head="" checked=0
   [ -n "$id" ] || { usage >&2; exit 2; }
   need_id "$id"
   shift
@@ -968,6 +1077,8 @@ cmd_close() {
     merged)
       pr_state "$id" || { res "$id GH_FAILED"; exit 1; }
       if [ "$(printf '%s' "$PR_VIEW" | jget state)" != "MERGED" ]; then res "$id REFUSED pr_not_merged"; exit 1; fi
+      need_into_main "$id" "$PR_VIEW" "$(into_main_advice "$id")"
+      head=$(printf '%s' "$PR_VIEW" | jget headRefOid)
       ;;
     handover)
       # The other builder continues from origin's copy: it must hold exactly what this checkout has.
@@ -984,6 +1095,12 @@ cmd_close() {
   esac
   # Fetch before moving anything, so an offline close changes nothing.
   if has_origin; then git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" || { res "$id FETCH_FAILED"; exit 1; }; fi
+  # `checked`: build/<id> is deleted only as close_keeps_work found it.
+  case "$mode" in
+    merged) checked=1; close_keeps_work "$id" "$head" ;;
+    no-pr)
+      if [ "$(meta_get "$id" kind)" != spike ]; then checked=1; close_keeps_work "$id" "" no-pr; fi ;;
+  esac
   if [ "$(git symbolic-ref -q HEAD)" != "refs/heads/main" ] && [ -n "$(wt_of main)" ]; then
     # `main` is checked out in another worktree: git refuses a second checkout of it. Detach at the fresh remote main
     # instead, and never move local `main` or touch the other worktree.
@@ -1000,7 +1117,10 @@ cmd_close() {
     if has_origin; then git merge -q --ff-only refs/remotes/origin/main || { res "$id FAILED update_main"; exit 1; }; fi
     bash "$CG" ensure main || true
   fi
-  if git rev-parse -q --verify "refs/heads/$rb" >/dev/null; then
+  if [ "$checked" = 1 ]; then
+    close_delete_checked "$id"
+    kept=$CLOSE_KEPT
+  elif git rev-parse -q --verify "refs/heads/$rb" >/dev/null; then
     # Fails when build/<id> is checked out in another worktree: say so instead of claiming it is gone.
     git branch -D "$rb" >/dev/null 2>&1 || kept=" branch_kept"
   fi
@@ -1009,8 +1129,8 @@ cmd_close() {
       run gh pr close "$rb" >/dev/null 2>&1 && echo "closed the pull request of $rb"
     fi
   fi
-  if [ "$mode" != handover ] && has_origin; then
-    # GitHub may already have deleted it after the merge; otherwise it would show as open work in `overlap`.
+  if [ "$mode" != handover ] && [ "$checked" = 0 ] && has_origin; then
+    # Otherwise it would show as open work in `overlap`.
     out=$(git ls-remote --heads origin "refs/heads/$rb" 2>/dev/null)
     rsha=$(printf '%s\n' "$out" | awk '{print $1}' | head -1)
     if [ -n "$rsha" ]; then
@@ -1020,8 +1140,8 @@ cmd_close() {
         err "Note: could not delete origin's $rb."
       fi
     fi
-    release_claims "$id"
   fi
+  if [ "$mode" != handover ] && has_origin; then release_claims "$id"; fi
   case "$mode" in
     merged|no-pr) st=done ;;
     abandon) st=cancelled ;;

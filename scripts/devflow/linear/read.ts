@@ -28,12 +28,15 @@ export type Issue = {
   sortOrder: number;
   updatedAt: string;
   archivedAt: string | null;
+  /** In Linear's trash. A copy written by an older version does not have it. */
+  trashed: boolean;
 };
 export type Comment = { id: string; body: string; createdAt: string; author: string | null };
 
 type Page<N> = { nodes: N[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
 type RawLabel = { name: string; parent: { name: string } | null };
-type RawIssue = Omit<Issue, "assignee" | "labels" | "milestone"> & {
+type RawIssue = Omit<Issue, "assignee" | "labels" | "milestone" | "trashed"> & {
+  trashed: boolean | null;
   assignee: { id: string; displayName: string } | null;
   labels: Page<RawLabel>;
   projectMilestone: { id: string; name: string } | null;
@@ -69,6 +72,7 @@ async function toIssue(client: LinearClient, raw: RawIssue): Promise<Issue> {
     sortOrder: raw.sortOrder,
     updatedAt: raw.updatedAt,
     archivedAt: raw.archivedAt,
+    trashed: raw.trashed === true,
   };
 }
 

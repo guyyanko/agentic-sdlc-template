@@ -54,7 +54,9 @@ function write(cwd: string, files: Record<string, string>) {
   }
 }
 
-const view = (state: string, headRefOid = "") => JSON.stringify({ state, url: PR_URL, headRefOid });
+/** What `gh pr view` answers; `base: null` leaves the base branch out. */
+const view = (state: string, headRefOid = "", base: string | null = "main") =>
+  JSON.stringify({ state, url: PR_URL, headRefOid, baseRefName: base ?? undefined });
 
 let root = "";
 let worlds = 0;
@@ -203,15 +205,15 @@ async function world() {
 type World = Awaited<ReturnType<typeof world>>;
 
 /** A world with the request started (and pushed). */
-async function started(): Promise<World> {
+async function started(...more: string[]): Promise<World> {
   const w = await world();
-  expect((await w.req(["new", "demo"])).code).toBe(0);
+  expect((await w.req(["new", "demo", ...more])).code).toBe(0);
   return w;
 }
 
 /** A world with the request started and task T1 (a.txt) merged and pushed. */
-async function withTask(): Promise<World> {
-  const w = await started();
+async function withTask(...more: string[]): Promise<World> {
+  const w = await started(...more);
   await w.taskBranch("task-a", "a.txt");
   expect((await w.req(["integrate", ID, "T1", "task-a", "feat(web): add a"])).code).toBe(0);
   return w;
@@ -650,6 +652,32 @@ describe.concurrent("request.sh pr", () => {
     expect(r.out).toContain("NO_REMOTE");
   });
 
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  it.each([
+    ["release", "pr_not_into_main"],
+    [null, "no_pr_base"],
+  ])("does not edit an open pull request with base %j, and says %s", async (base, word) => {
+    const { w, pr } = await prWorld();
+    const r = await pr({ STUB_GH_VIEW: view("OPEN", "", base) });
+    expect([r.code, r.out.split("\n").at(-2)]).toEqual([1, `RESULT ${ID} REFUSED ${word}`]);
+    expect(r.err).toContain("Change its base to main on GitHub");
+    expect(w.ghCalls()).toContain("pr view");
+    expect(count(w.ghCalls(), "pr view")).toBe(1);
+    expect(w.ghCalls()).not.toContain("pr edit");
+    expect(w.ghCalls()).not.toContain("pr create");
+    expect(w.meta()).not.toContain("status=pr_open");
+  });
+
+  it("opens a new pull request into main when the last one was merged into another branch", async () => {
+    const { w, pr } = await prWorld();
+    const r = await pr({ STUB_GH_VIEW: view("MERGED", "", "release") });
+    expect(r.out).toContain(`RESULT ${ID} PR_OPEN ${PR_URL}`);
+    expect(w.ghCalls()).toContain(`pr create --base main --head ${BR}`);
+    expect(w.ghCalls()).toContain(`pr view ${BR} --json url,state,baseRefName\n`);
+    expect(count(w.ghCalls(), "pr view")).toBe(1);
+  });
+
   it("merges a moved origin/main (no rebase, no force push), pushes and opens the PR, then updates it", async () => {
     const { w, pr } = await prWorld();
     const mainSha = await w.pushMain({ "m.txt": "main\n" });
@@ -1049,7 +1077,7 @@ describe.concurrent("request.sh close", () => {
   });
 
   it("--no-pr ends a spike without a PR, and says branch_kept when another worktree holds the branch", async () => {
-    const w = await withTask();
+    const w = await withTask("--kind", "spike");
     await w.git(w.repo, "switch", "-q", "main");
     await w.git(w.repo, "worktree", "add", "-q", join(w.tmp, "wt-req"), BR);
     const r = await w.req(["close", ID, "--no-pr"]);
@@ -1078,6 +1106,471 @@ describe.concurrent("request.sh close", () => {
     expect(await w.git(w.repo, "branch", "--list", BR)).toBe("");
     expect(w.meta()).toContain("status=handed_over\n");
     expect((await w.req(["overlap"])).out).toContain(`BRANCH ${BR} files=2`);
+  });
+
+  /** After a merged PR, everything a refused close must leave as it was. */
+  const kept = async (w: World) => ({
+    branch: await w.branchNow(),
+    local: await w.gitMaybe(w.repo, "rev-parse", "-q", "--verify", `refs/heads/${BR}`),
+    remote: await w.remoteSha(BR),
+    claim: await w.remoteSha("claim/db-schema"),
+    status: /^status=.*$/m.exec(w.meta())?.[0],
+  });
+  const closeMerged = (w: World, head: string) =>
+    w.req(["close", ID], w.repo, { STUB_GH_VIEW: view("MERGED", head) });
+
+  it.each(["here", "on origin"])(
+    "refuses when build/<id> has a commit %s that the merged PR did not have, and removes nothing",
+    async (where) => {
+      const w = await withTask();
+      expect((await w.req(["claim", ID, "db-schema"])).out).toContain("CLAIMED");
+      const prHead = await w.head();
+      if (where === "here") await w.commit(w.repo, { "later.txt": "x\n" });
+      else {
+        const other = await w.clone("other", "-b", BR);
+        await w.commit(other, { "later.txt": "x\n" });
+        await w.git(other, "push", "-q", "origin", BR);
+      }
+      const before = await kept(w);
+      const r = await closeMerged(w, prHead);
+      expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED unmerged_commits\n`]);
+      expect(r.err).toBe(
+        `build/${ID} has unmerged commits ${where}; nothing was removed. Open a pull request: request.sh pr ${ID}\n`,
+      );
+      expect(await kept(w)).toEqual(before);
+      expect(before).toMatchObject({ branch: BR, status: "status=triage" });
+      expect([before.local, before.remote, before.claim]).not.toContain("");
+    },
+  );
+
+  /** The request with its pull request squash-merged into main; returns the merged head. */
+  const squashed = async (w: World) => {
+    const prHead = await w.head();
+    await w.pushMain({ "a.txt": "x\n" });
+    return prHead;
+  };
+  /** build/<id> takes in origin's newer main, as `request.sh sync` does, or with other options. */
+  const lateMerge = async (w: World, cwd = w.repo, ...how: string[]) => {
+    await w.git(cwd, "fetch", "-q", "origin", "main");
+    await w.git(cwd, "merge", "-q", "--no-edit", ...how, "origin/main");
+  };
+  const closed = async (w: World, r: Ran) => {
+    expect([r.code, r.err]).toEqual([0, ""]);
+    expect(r.out).toContain(`RESULT ${ID} CLOSED\n`);
+    expect(await w.gitMaybe(w.repo, "rev-parse", "-q", "--verify", `refs/heads/${BR}`)).toBe("");
+    expect(await w.remoteSha(BR)).toBe("");
+  };
+
+  it("closes when build/<id> only has a late sync of main on top", async () => {
+    const w = await withTask();
+    const prHead = await squashed(w);
+    expect((await w.req(["sync", ID])).out).toContain("SYNCED");
+    expect(await w.head()).not.toBe(prHead);
+    await closed(w, await closeMerged(w, prHead));
+  });
+
+  it("closes after two late syncs, also when main moved on once more after the last", async () => {
+    const w = await withTask();
+    const prHead = await squashed(w);
+    expect((await w.req(["sync", ID])).out).toContain("SYNCED");
+    await w.pushMain({ "m.txt": "main\n" });
+    expect((await w.req(["sync", ID])).out).toContain("SYNCED");
+    await w.pushMain({ "n.txt": "main\n" });
+    await closed(w, await closeMerged(w, prHead));
+  });
+
+  it("closes when only origin's copy has the late merge of main", async () => {
+    const w = await withTask();
+    const prHead = await squashed(w);
+    const github = await w.clone("github", "-b", BR);
+    await lateMerge(w, github);
+    await w.git(github, "push", "-q", "origin", BR);
+    await closed(w, await closeMerged(w, prHead));
+  });
+
+  it.each<[string, (w: World) => Promise<unknown>]>([
+    [
+      "a merge of main with a change of its own",
+      async (w) => {
+        await lateMerge(w, w.repo, "--no-commit");
+        write(w.repo, { "own.txt": "x\n" });
+        await w.git(w.repo, "add", "-A");
+        await w.git(w.repo, "commit", "-q", "--no-edit");
+      },
+    ],
+    [
+      "a merge of main followed by a commit",
+      async (w) => {
+        await lateMerge(w);
+        await w.commit(w.repo, { "later.txt": "x\n" });
+      },
+    ],
+    [
+      "a commit of its own below a merge whose content is main's",
+      async (w) => {
+        await w.commit(w.repo, { "own.txt": "x\n" });
+        await w.git(w.repo, "fetch", "-q", "origin", "main");
+        const merge = await w.git(
+          w.repo,
+          ...["commit-tree", "-p", "HEAD", "-p", "origin/main", "-m", "merge main"],
+          "origin/main^{tree}",
+        );
+        await w.git(w.repo, "reset", "-q", "--hard", merge);
+      },
+    ],
+    // Its content is that of a parent, but not of the parent that main holds.
+    [
+      "a merge that keeps the branch's content instead of main's",
+      (w) => lateMerge(w, w.repo, "-s", "ours"),
+    ],
+    [
+      "an empty commit on top of main, which is no merge",
+      async (w) => {
+        await lateMerge(w);
+        await w.git(w.repo, "reset", "-q", "--hard", "origin/main");
+        await w.git(w.repo, "commit", "-q", "--allow-empty", "-m", "chore: nothing");
+      },
+    ],
+  ])("refuses %s, and removes nothing", async (_, make) => {
+    const w = await withTask();
+    const prHead = await squashed(w);
+    await w.pushMain({ "m.txt": "main\n" });
+    await make(w);
+    const before = await kept(w);
+    const r = await closeMerged(w, prHead);
+    expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED unmerged_commits\n`]);
+    expect(await kept(w)).toEqual(before);
+  });
+
+  const log = (w: World, id = ID) =>
+    readFileSync(join(w.repo, ".build/requests", id, "log"), "utf8");
+
+  it.each([
+    ["close", "release", "pr_not_into_main", `request.sh pr ${ID}`],
+    ["next", "release", "pr_not_into_main", `request.sh pr ${ID}`],
+    ["close", null, "no_pr_base", "Run it again"],
+    ["next", null, "no_pr_base", "Run it again"],
+  ])(
+    "%s refuses a pull request merged with base %j: %s, and removes, moves and logs nothing",
+    async (command, base, word, advice) => {
+      const w = await withTask();
+      expect((await w.req(["claim", ID, "db-schema"])).out).toContain("CLAIMED");
+      const prHead = await squashed(w);
+      const before = [await kept(w), await w.head(), log(w), w.meta(), w.lastPush()];
+      const r = await w.req([command, ID], w.repo, {
+        STUB_GH_VIEW: view("MERGED", prHead, base),
+      });
+      expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED ${word}\n`]);
+      expect(w.ghCalls()).toBe(`pr view ${BR} --json state,headRefOid,baseRefName\n`);
+      expect(r.err).toContain("nothing was removed");
+      expect(r.err).toContain(advice);
+      expect([await kept(w), await w.head(), log(w), w.meta(), w.lastPush()]).toEqual(before);
+    },
+  );
+
+  /** A feature with a task, on main, asked to end without a pull request. */
+  const noPr = (w: World) => w.req(["close", ID, "--no-pr"]);
+
+  it.each(["here", "on origin"])(
+    "--no-pr refuses a feature with commits %s that main does not have, and asks GitHub nothing",
+    async (where) => {
+      const w = await withTask();
+      expect((await w.req(["claim", ID, "db-schema"])).out).toContain("CLAIMED");
+      // Only one of the two copies keeps the task.
+      if (where === "here") await w.git(w.origin, "update-ref", `refs/heads/${BR}`, "main");
+      else await w.git(w.repo, "reset", "-q", "--hard", "main");
+      const before = await kept(w);
+      const r = await noPr(w);
+      expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED unmerged_commits\n`]);
+      expect(r.err).toBe(
+        `--no-pr is for a spike. Commits ${where} are not in main; nothing was removed. Open a pull request: request.sh pr ${ID}\n`,
+      );
+      expect(await kept(w)).toEqual(before);
+      expect(w.ghCalls()).toBe("");
+    },
+  );
+
+  it("--no-pr refuses a request whose meta names no kind, as it does a feature", async () => {
+    const w = await withTask("--kind", "spike");
+    const file = join(w.repo, ".build/requests", ID, "meta");
+    writeFileSync(file, w.meta().replace("kind=spike\n", ""));
+    expect((await noPr(w)).out).toContain("REFUSED unmerged_commits");
+    expect(await w.remoteSha(BR)).not.toBe("");
+  });
+
+  it("--no-pr ends a feature with nothing of its own, and is OK when run again", async () => {
+    const w = await started();
+    for (const _ of [1, 2]) await closed(w, await noPr(w));
+    expect(w.meta()).toContain("status=done\n");
+    expect(w.ghCalls()).toBe("");
+  });
+
+  it("--no-pr keeps a commit that reaches a feature's branch on origin after the check", async () => {
+    const w = await started();
+    const restore = await meddle(w, "switch", lateCommit(w.origin));
+    const r = await noPr(w);
+    await restore();
+    expect([r.code, r.out.split("\n").at(-2)]).toEqual([1, `RESULT ${ID} REFUSED branch_moved`]);
+    expect(await late(w, w.origin)).toBe("late");
+    expect(w.meta()).toContain("status=triage\n");
+  });
+
+  it("keeps each unmerged_commits line within 200 characters with an id of 50", async () => {
+    const w = await world();
+    const slug = "s".repeat(41);
+    const id = `${TODAY}-${slug}`;
+    expect(id).toHaveLength(50);
+    expect((await w.req(["new", slug])).code).toBe(0);
+    await w.commit(w.repo, { "later.txt": "x\n" });
+    const merged = await w.req(["close", id], w.repo, {
+      STUB_GH_VIEW: view("MERGED", await w.git(w.repo, "rev-parse", "main")),
+    });
+    // Origin's copy is the older one, so both refusals name "here".
+    for (const r of [merged, await w.req(["close", id, "--no-pr"])]) {
+      expect(r.out).toContain("REFUSED unmerged_commits");
+      const line = r.err.trimEnd();
+      expect(line.length).toBeLessThanOrEqual(200);
+      expect(line).toContain("here");
+      expect(line).toContain(`request.sh pr ${id}`);
+      expect(line).not.toContain("--abandon");
+    }
+    await w.git(w.repo, "push", "-q", "origin", `build/${id}`);
+    await w.git(w.repo, "reset", "-q", "--hard", "main");
+    const origin = await w.req(["close", id, "--no-pr"]);
+    expect(origin.err).toContain("on origin");
+    expect(origin.err.trimEnd().length).toBeLessThanOrEqual(200);
+  });
+
+  it("closes when the local branch is behind the merged head, also after GitHub deleted the branch", async () => {
+    const w = await withTask();
+    const github = await w.clone("github", "-b", BR);
+    const prHead = await w.commit(github, { "update.txt": "x\n" });
+    // GitHub keeps the head of a merged pull request under refs/pull/ after deleting its branch.
+    await w.git(github, "push", "-q", "origin", `${prHead}:refs/pull/7/head`, `:${BR}`);
+    const r = await closeMerged(w, prHead);
+    expect([r.code, r.err]).toEqual([0, ""]);
+    expect(r.out).toContain(`RESULT ${ID} CLOSED\n`);
+    expect(await w.gitMaybe(w.repo, "rev-parse", "-q", "--verify", BR)).toBe("");
+  });
+
+  it("is OK again after it worked, even when the answer then has no head", async () => {
+    const w = await withTask();
+    const prHead = await w.head();
+    expect((await closeMerged(w, prHead)).code).toBe(0);
+    for (const head of [prHead, ""]) {
+      const again = await closeMerged(w, head);
+      expect([again.code, again.err]).toEqual([0, ""]);
+      expect(again.out).toContain(`RESULT ${ID} CLOSED\n`);
+    }
+  });
+
+  it.each([
+    ["the answer has no head", "", "no_pr_head"],
+    ["the head cannot be fetched", "0".repeat(40), "pr_head_missing"],
+  ])("refuses and removes nothing when %s", async (_, head, word) => {
+    const w = await withTask();
+    const before = await kept(w);
+    const r = await closeMerged(w, head);
+    expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED ${word}\n`]);
+    expect(r.err).toContain("nothing was removed");
+    expect(await kept(w)).toEqual(before);
+  });
+
+  it("says FETCH_FAILED and removes nothing when origin's branches cannot be listed", async () => {
+    const w = await withTask();
+    const prHead = await w.head();
+    const before = await kept(w);
+    // Only `ls-remote` fails: the fetch of main still works.
+    const real = (await exec("bash", ["-c", "command -v git"], w.tmp, w.env())).out.trim();
+    write(join(w.tmp, "bin"), {
+      git: `#!/usr/bin/env bash\n[ "$1" = ls-remote ] && exit 128\nexec "${real}" "$@"\n`,
+    });
+    chmodSync(join(w.tmp, "bin", "git"), 0o755);
+    const r = await closeMerged(w, prHead);
+    expect([r.code, r.out]).toEqual([1, `RESULT ${ID} FETCH_FAILED\n`]);
+    rmSync(join(w.tmp, "bin", "git"));
+    expect(await kept(w)).toEqual(before);
+  });
+
+  it("closes after `next` when nothing was added since, and refuses once something is", async () => {
+    const w = await withTask();
+    const prHead = await w.head();
+    await w.pushMain({ "a.txt": "x\n" }); // the squash of the merged PR
+    const gh = { STUB_GH_VIEW: view("MERGED", prHead) };
+    expect((await w.req(["next", ID], w.repo, gh)).code).toBe(0);
+    await w.commit(w.repo, { "later.txt": "x\n" });
+    const refused = await closeMerged(w, prHead);
+    expect(refused.out).toContain("REFUSED unmerged_commits");
+    await w.git(w.repo, "reset", "-q", "--hard", "HEAD~1");
+    const r = await closeMerged(w, prHead);
+    expect([r.code, r.err]).toEqual([0, ""]);
+    expect(await w.remoteSha(BR)).toBe("");
+  });
+
+  /** A `git` that runs `act` once, just before the first `git <command>`, then goes on as git. */
+  const meddle = async (w: World, command: string, act: string) => {
+    const real = (await exec("bash", ["-c", "command -v git"], w.tmp, w.env())).out.trim();
+    const done = join(w.tmp, "meddled");
+    write(join(w.tmp, "bin"), {
+      git: `#!/usr/bin/env bash
+if [ "$1" = ${command} ] && [ ! -e "${done}" ]; then
+  : > "${done}"
+  G="${real}"
+  ${act}
+fi
+exec "${real}" "$@"
+`,
+    });
+    chmodSync(join(w.tmp, "bin", "git"), 0o755);
+    return async () => {
+      expect(existsSync(done), "the moment never came").toBe(true);
+      rmSync(join(w.tmp, "bin", "git"));
+    };
+  };
+  /** Shell words that put one new commit on build/<id> of the repository in `dir`. */
+  const lateCommit = (dir: string) =>
+    `T=$("$G" -C "${dir}" rev-parse 'main^{tree}'); ` +
+    `P=$("$G" -C "${dir}" rev-parse -q --verify refs/heads/${BR} || "$G" -C "${dir}" rev-parse main); ` +
+    `"$G" -C "${dir}" update-ref refs/heads/${BR} $("$G" -C "${dir}" commit-tree -p $P -m late $T)`;
+
+  /** Origin refused: what was added is kept, the request stays open, claims too. */
+  const expectMoved = async (w: World, r: Ran, where: string, removed: string) => {
+    expect([r.code, r.out.split("\n").at(-2)]).toEqual([1, `RESULT ${ID} REFUSED branch_moved`]);
+    expect(r.err).toContain(`build/${ID} got new commits ${where} while it was being closed`);
+    expect(r.err).toContain(`Already removed: ${removed}.`);
+    expect(r.out).not.toContain("CLOSED");
+    expect(w.meta()).toContain("status=triage\n");
+    expect(await w.remoteSha("claim/db-schema")).not.toBe("");
+  };
+  const claimed = async () => {
+    const w = await withTask();
+    expect((await w.req(["claim", ID, "db-schema"])).out).toContain("CLAIMED");
+    return { w, prHead: await w.head() };
+  };
+  const late = (w: World, dir: string) => w.git(dir, "log", "-1", "--format=%s", BR);
+
+  it("keeps a commit that reaches origin between the check and the deletion", async () => {
+    const { w, prHead } = await claimed();
+    const restore = await meddle(w, "switch", lateCommit(w.origin));
+    const r = await closeMerged(w, prHead);
+    await restore();
+    await expectMoved(w, r, "on origin", "nothing");
+    expect(await late(w, w.origin)).toBe("late");
+    expect(await w.git(w.repo, "rev-parse", BR)).toBe(prHead);
+  });
+
+  it.each(["switch", "update-ref"])(
+    "keeps a commit made here after the check, just before `git %s`",
+    async (moment) => {
+      const { w, prHead } = await claimed();
+      const restore = await meddle(w, moment, lateCommit(w.repo));
+      const r = await closeMerged(w, prHead);
+      await restore();
+      await expectMoved(w, r, "here", `origin's build/${ID}`);
+      expect(await late(w, w.repo)).toBe("late");
+      expect(await w.remoteSha(BR)).toBe("");
+    },
+  );
+
+  it("keeps a branch that appears on origin after the check found none", async () => {
+    const { w, prHead } = await claimed();
+    await w.git(w.origin, "update-ref", "-d", `refs/heads/${BR}`);
+    const restore = await meddle(w, "switch", lateCommit(w.origin));
+    const r = await closeMerged(w, prHead);
+    await restore();
+    await expectMoved(w, r, "on origin", "nothing");
+    expect(await late(w, w.origin)).toBe("late");
+  });
+
+  it("keeps a branch that appears here after the check found none", async () => {
+    const { w, prHead } = await claimed();
+    await w.git(w.repo, "switch", "-q", "main");
+    await w.git(w.repo, "branch", "-q", "-D", BR);
+    const restore = await meddle(w, "switch", lateCommit(w.repo));
+    const r = await closeMerged(w, prHead);
+    await restore();
+    await expectMoved(w, r, "here", `origin's build/${ID}`);
+    expect(await late(w, w.repo)).toBe("late");
+  });
+
+  it("keeps the branch another worktree holds, and says so only when it did not move", async () => {
+    const { w, prHead } = await claimed();
+    await w.git(w.repo, "switch", "-q", "main");
+    const held = join(w.tmp, "wt-req");
+    await w.git(w.repo, "worktree", "add", "-q", held, BR);
+    const restore = await meddle(w, "switch", lateCommit(w.repo));
+    const moved = await closeMerged(w, prHead);
+    await restore();
+    await expectMoved(w, moved, "here", `origin's build/${ID}`);
+    await w.git(w.repo, "update-ref", `refs/heads/${BR}`, prHead);
+    const r = await closeMerged(w, prHead);
+    expect([r.code, r.err]).toEqual([0, ""]);
+    expect(r.out).toContain(`RESULT ${ID} CLOSED branch_kept`);
+    expect(await w.git(w.repo, "rev-parse", BR)).toBe(prHead);
+  });
+
+  it("removes the branch's settings with it", async () => {
+    const w = await withTask();
+    const remote = () => w.gitMaybe(w.repo, "config", "--get", `branch.${BR}.remote`);
+    expect(await remote()).toBe("origin");
+    expect((await closeMerged(w, await w.head())).code).toBe(0);
+    expect(await remote()).toBe("");
+  });
+
+  it("still closes, with a note, when origin does not let the branch be deleted", async () => {
+    const w = await withTask();
+    write(join(w.origin, "hooks"), { "pre-receive": "#!/usr/bin/env bash\nexit 1\n" });
+    chmodSync(join(w.origin, "hooks", "pre-receive"), 0o755);
+    const r = await closeMerged(w, await w.head());
+    expect(r.code).toBe(0);
+    expect(r.err).toContain(`Note: could not delete origin's ${BR}.`);
+    expect(r.out).toContain(`RESULT ${ID} CLOSED\n`);
+  });
+
+  it("says FETCH_FAILED when the deletion fails and origin cannot be asked why", async () => {
+    const w = await withTask();
+    const prHead = await w.head();
+    const restore = await meddle(
+      w,
+      "push",
+      `printf '#!/usr/bin/env bash\\n[ "$1" = ls-remote ] || [ "$1" = push ] && exit 128\\nexec %s "$@"\\n' "$G" > "$0"; exit 128`,
+    );
+    const r = await closeMerged(w, prHead);
+    await restore();
+    expect([r.code, r.out.split("\n").at(-2)]).toEqual([1, `RESULT ${ID} FETCH_FAILED`]);
+    expect(w.meta()).toContain("status=triage\n");
+    expect(await w.git(w.repo, "rev-parse", BR)).toBe(prHead);
+    expect(await w.remoteSha(BR)).toBe(prHead);
+  });
+
+  it("says FETCH_FAILED and removes nothing when the newer commits cannot be listed", async () => {
+    const { w, prHead } = await claimed();
+    await w.commit(w.repo, { "later.txt": "x\n" });
+    const tip = await w.head();
+    const restore = await meddle(w, "rev-list", "exit 128");
+    const r = await closeMerged(w, prHead);
+    await restore();
+    expect([r.code, r.out]).toEqual([1, `RESULT ${ID} FETCH_FAILED\n`]);
+    expect(await w.git(w.repo, "rev-parse", BR)).toBe(tip);
+    expect(await w.remoteSha(BR)).toBe(prHead);
+  });
+
+  it("does not take a branch name for the merged head", async () => {
+    const w = await withTask();
+    const before = await kept(w);
+    const r = await closeMerged(w, BR);
+    expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED no_pr_head\n`]);
+    expect(await kept(w)).toEqual(before);
+  });
+
+  it("--abandon still throws away commits that no pull request had", async () => {
+    const w = await withTask();
+    await w.commit(w.repo, { "later.txt": "x\n" });
+    const r = await w.req(["close", ID, "--abandon"], w.repo, {
+      STUB_GH_VIEW: view("MERGED", ""),
+    });
+    expect(r.code).toBe(0);
+    expect(await w.gitMaybe(w.repo, "rev-parse", "-q", "--verify", BR)).toBe("");
   });
 });
 

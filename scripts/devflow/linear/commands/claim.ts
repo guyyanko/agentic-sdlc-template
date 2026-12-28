@@ -1,7 +1,7 @@
 // `devflow linear claim`: take an issue without stepping on somebody else. Always live, never
 // queued: one look, one update, one look back.
 import type { Command, Ctx } from "../../core/context.ts";
-import { clean, Failure, ok, Refusal, UsageError } from "../../core/output.ts";
+import { clean, Failure, ok, Refusal, SetupRefusal, UsageError } from "../../core/output.ts";
 import { allPages, type LinearClient, LinearError } from "../client.ts";
 import * as gql from "../gql/work.ts";
 import type { Ids } from "../ids.ts";
@@ -17,10 +17,18 @@ type Found = {
   identifier: string;
   state: { name: string; type: string };
   assignee: Who;
+  trashed: boolean | null;
+  archivedAt: string | null;
   labels: { nodes: LabelNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
 };
 type Confirmed = { assignee: Who; state: { id: string }; labels: { nodes: { id: string }[] } };
-type Asked = { ref: string; kind: string; size: string | undefined; areas: string[] };
+type Asked = {
+  ref: string;
+  kind: string;
+  size: string | undefined;
+  areas: string[];
+  again: boolean;
+};
 
 const OPTIONS = ["--kind", "--size", "--area"];
 
@@ -36,10 +44,16 @@ function named(flag: string, word: string, words: Record<string, string>): strin
 function parse(ctx: Ctx, args: string[]): Asked {
   const ids: string[] = [];
   const options = new Map<string, string>();
+  let again = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] as string;
     if (!arg.startsWith("--")) {
       ids.push(arg);
+      continue;
+    }
+    if (arg === "--again") {
+      if (again) throw new UsageError("--again is there twice");
+      again = true;
       continue;
     }
     if (!OPTIONS.includes(arg)) throw new UsageError(`unknown option ${clean(arg, 40)}`);
@@ -61,6 +75,7 @@ function parse(ctx: Ctx, args: string[]): Asked {
     kind: named("--kind", kind, labels.kinds),
     size: size === undefined ? undefined : named("--size", size, labels.sizes),
     areas: [...new Set(area.split(",").map((a) => named("--area", a, labels.areas)))],
+    again,
   };
 }
 
@@ -81,14 +96,25 @@ async function plan(ctx: Ctx, client: LinearClient, ids: Ids, asked: Asked) {
   const me = await ids.viewer();
   const mine = ctx.settings.me;
   if (!mine.includes(me.id.toLowerCase())) {
-    throw new Refusal('the user of this key is not in "me", so nothing was changed');
+    throw new SetupRefusal('the user of this key is not in "me", so nothing was changed');
   }
   // Everything looked up by name comes first, so that the look at the issue is followed by the
   // change at once. Linear has no "only if unchanged", so this can only be kept short.
   const { labels, states } = ctx.config.linear;
   const stateId = await ids.state(states.inProgress);
   await ids.labels([asked.kind, ...asked.areas]);
+  // Also the size, on its own: a work package takes none, so one that is missing stops nothing here.
+  if (asked.size !== undefined) {
+    await ids.labels([asked.size]).catch((error: unknown) => {
+      if (!(error instanceof LinearError) || error.kind !== "rejected") throw error;
+    });
+  }
   const issue = await read(client, asked.ref);
+  // A deleted issue is archived too, so this comes first.
+  if (issue.trashed === true) throw new Refusal(`${issue.identifier} is deleted in Linear`);
+  if (issue.archivedAt !== null) {
+    throw new Refusal(`${issue.identifier} is archived in Linear; restore it there first`);
+  }
   const has = issue.assignee;
   if (has !== null && !mine.includes(has.id.toLowerCase())) {
     throw new Refusal(`${issue.identifier} is assigned to ${who(has)}; not yours`);
@@ -96,6 +122,14 @@ async function plan(ctx: Ctx, client: LinearClient, ids: Ids, asked: Asked) {
   if (FINISHED_TYPES.includes(issue.state.type)) {
     const state = clean(issue.state.name, 40);
     throw new Refusal(`${issue.identifier} is ${state}; a finished issue cannot be claimed`);
+  }
+
+  // One of my accounts holds it and it is being worked on: maybe by another agent with this key.
+  if (has !== null && issue.state.type === "started" && !asked.again) {
+    const state = clean(issue.state.name, 40);
+    throw new Refusal(
+      `${issue.identifier} is already claimed by your account (${state}); another agent may be on it. Only to go on with your own work: add --again`,
+    );
   }
 
   const workPackage = issue.all.some((l) => labelIs(labelOf(l), labels.types.workPackage));
@@ -158,7 +192,7 @@ async function blockedBy(client: LinearClient, id: string): Promise<string> {
   }
 }
 
-/** Send the claim once, then look. It is never sent a second time. */
+/** Send the claim once, then look. It is never sent a second time, also not after a wait. */
 async function claim(client: LinearClient, ids: Ids, p: Plan): Promise<void> {
   let unsure = false;
   let refused: LinearError | null = null;
@@ -208,8 +242,9 @@ async function claim(client: LinearClient, ids: Ids, p: Plan): Promise<void> {
 export const command: Command = {
   needsConfig: true,
   live: true,
-  usage: `  claim ID --kind K [--size S] --area A,B
-  assigns the issue to you, sets it in progress and labels it; refused when it is someone else's
+  usage: `  claim ID --kind K [--size S] --area A,B [--again]
+  assigns the issue to you, sets it in progress and labels it; refused when it is someone else's,
+  deleted, archived, or yours and in progress already (--again: to go on with your own work)
   --kind, --size, --area: the words of devflow.config.json; a work package gets no size
   Example: claim ACME-14 --kind feat --size small --area web`,
   async run(ctx, args) {
