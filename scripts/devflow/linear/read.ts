@@ -1,7 +1,7 @@
 // Shared reading of issues. Every list is read to the end, and any error fails the command:
 // nothing is decided on half an answer.
 import type { Ctx } from "../core/context.ts";
-import { answer, clean, Failure } from "../core/output.ts";
+import { answer, clean, Failure, type Keys } from "../core/output.ts";
 import { allPages, createClient, type LinearClient } from "./client.ts";
 import * as gql from "./gql/read.ts";
 import {
@@ -268,11 +268,13 @@ const LINE_MAX = 140;
 
 export const labelNames = (issue: Issue) => issue.labels.map((l) => l.name).join(",");
 
-export function boardLine(issue: Issue): string {
-  const who = issue.assignee === null ? "-" : clean(issue.assignee.name, 20);
-  const labels = issue.labels.length === 0 ? "" : ` ${clean(labelNames(issue), 40)}`;
-  const state = clean(issue.state.name, 20);
-  return clean(`${issue.identifier} [${state}] ${who}${labels} · ${issue.title}`, LINE_MAX);
+/** `keys` are hidden before anything is cut: a key cut short is no longer known. */
+export function boardLine(issue: Issue, keys: Keys = null): string {
+  const cut = (text: string, max: number) => clean(text, max, keys);
+  const who = issue.assignee === null ? "-" : cut(issue.assignee.name, 20);
+  const labels = issue.labels.length === 0 ? "" : ` ${cut(labelNames(issue), 40)}`;
+  const state = cut(issue.state.name, 20);
+  return cut(`${issue.identifier} [${state}] ${who}${labels} · ${issue.title}`, LINE_MAX);
 }
 
 /** At most `limits.listItems` lines, then how many are left. */

@@ -5,6 +5,7 @@ import {
   alter,
   block,
   issue,
+  KEY,
   label,
   otherTeam,
   type Setup,
@@ -269,5 +270,70 @@ describe("linear next", () => {
     for (const i of s.world.issues) i.labelIds = i.labelIds.filter((id) => id !== uid(4, 3));
     const r = await s.run("linear next");
     expect(r.out).toBe('FAILED no label "needs-you" in Linear; run devflow linear setup\n');
+  });
+});
+
+describe("linear next with the known key in a title", () => {
+  it("prints no piece of it, also with an escape byte right before it", async () => {
+    const s = await setup();
+    for (const one of s.world.issues) one.title = `${one.title} \x1b${KEY}`;
+    const r = await s.run("linear next");
+    expect(r.out).toMatch(/^NEXT ACME-[0-9]+ .* {2}ey\]$/m);
+    expect(r.out).not.toContain(KEY.slice(1));
+  });
+});
+
+// Every name of Linear that next prints, each with an escape byte before the known key: only
+// knowing the key hides it then.
+describe("linear next with the known key in a name", () => {
+  const named = `made-up \x1b${KEY}`;
+  /** The escape byte takes the "[k" of the mark with it when the line is cleaned. */
+  const shown = "made-up  ey]";
+  const harbor = (s: Setup) => {
+    const found = s.world.projects.find((p) => p.name === "Harbor");
+    Object.assign(found ?? {}, { name: named });
+    return found;
+  };
+  const assignAll = (s: Setup) => {
+    for (const one of s.world.issues) one.assigneeId = uid(2, 3);
+  };
+
+  it("hides it in the names of the project and the milestone of the why line", async () => {
+    const s = await setup();
+    harbor(s);
+    for (const milestone of s.world.milestones) milestone.name = named;
+    const out = await next(s);
+    expect(out[1]).toContain(`why: project ${shown}, milestone ${shown} (`);
+    expect(out.join("\n")).not.toContain(KEY.slice(1));
+  });
+
+  it("hides it in the name of the project when nothing can be picked up", async () => {
+    const s = await setup();
+    harbor(s);
+    assignAll(s);
+    const out = await next(s);
+    expect(out[0]).toBe(`NONE nothing in project ${shown} can be picked up`);
+    expect(out.join("\n")).not.toContain(KEY.slice(1));
+  });
+
+  it("hides it in the name of the assignee of a skipped line", async () => {
+    const s = await setup();
+    assignAll(s);
+    const grace = s.world.users.find((u) => u.id === uid(2, 3));
+    Object.assign(grace ?? {}, { displayName: named });
+    const out = await next(s);
+    expect(out).toContain(`skipped ACME-14: assigned to ${shown}`);
+    expect(out.join("\n")).not.toContain(KEY.slice(1));
+  });
+
+  it("hides it in the name of the state of a skipped line", async () => {
+    const s = await setup();
+    const teamId = uid(1, 1);
+    s.world.states.push({ id: uid(3, 80), teamId, name: named, type: "unstarted", position: 9 });
+    issue(s.world, 14).stateId = uid(3, 80);
+    issue(s.world, 14).sortOrder = 1;
+    const out = await next(s);
+    expect(out).toContain(`skipped ACME-14: state is ${shown}`);
+    expect(out.join("\n")).not.toContain(KEY.slice(1));
   });
 });

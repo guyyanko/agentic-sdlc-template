@@ -5,7 +5,7 @@ import {
   ANSWER_MAX,
   clean,
   Failure,
-  hasKeyShape,
+  holdsKey,
   ok,
   Refusal,
   SetupRefusal,
@@ -125,8 +125,7 @@ async function describe(
   const description = body?.text ?? appendSection(issue.description ?? "", section as string);
   // A section carries the text from Linear with it, which readInput never saw. A key in it would
   // be kept in the queue, or be masked there and then sent in place of the text.
-  const keys = knownKeys(ctx.env, ctx.cwd);
-  if (hasKeyShape(description) || keys.some((key) => description.includes(key))) {
+  if (holdsKey(description, knownKeys(ctx.env, ctx.cwd))) {
     throw new Refusal(
       `the description of ${issue.identifier} holds a Linear key or text like one; remove it in Linear`,
     );

@@ -64,6 +64,11 @@ function cut(text: string, max: number): string {
 
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** The known keys: one, several or none. */
+export type Keys = string | readonly string[] | null | undefined;
+const listed = (keys: Keys): readonly string[] =>
+  (typeof keys === "string" ? [keys] : (keys ?? [])).filter((key) => key !== "");
+
 /** The key as it is, and as cleaning leaves it when something split it: with single spaces. */
 const keyPatterns = (key: string) => [
   new RegExp(literal(key), "g"),
@@ -104,11 +109,100 @@ function without(text: string, splitters: RegExp): View | null {
   return { seen, origin };
 }
 
+// A key that was broken in two: a line was wrapped inside it, a tab put into it, or markdown
+// wrote a backslash before one of its characters. An empty line is no break. Not seen: a quote
+// mark at the start of the next line, single spaces inside a text that only has the shape, more
+// than three line ends and tabs inside such a text, and what follows the first break after the
+// 40th character of an `oauth` or `wh` value.
+
+/** A line end with what stands around it, or a run of tabs. */
+const BREAK = /[ \t]*(?:\\[ \t]*)?\r?\n[ \t]*|\t+/y;
+/** For the given key also the single space that cleaning leaves behind. */
+const BREAK_OR_SPACE = /[ \t]*(?:\\[ \t]*)?\r?\n[ \t]*|\t+| /y;
+/** The length of the body of a personal key, and the least of the others. */
+const BODY = 40;
+const BROKEN_MAX = 3;
+const BODY_CHAR = /^[A-Za-z0-9]$/;
+const KINDS: Record<string, string> = { a: "api_", o: "oauth_", w: "wh_" };
+
 /**
- * Where `patterns` find something in any view: the text as it is, so that nothing in it is ever
- * missed; with single controls and invisible characters taken out; with whole codes taken out.
+ * Where the next character of a key may stand, from `at` on: after at most one break and at most
+ * one backslash. `broke`: there was a line end or a tab. A key's own backslash is not passed over.
  */
-function places(text: string, patterns: RegExp[]): Place[] {
+function next(text: string, at: number, breaks = BREAK, own = false) {
+  breaks.lastIndex = at;
+  const broke = breaks.test(text);
+  let i = broke ? breaks.lastIndex : at;
+  if (text[i] === "\\" && !own) i++;
+  return { i, broke };
+}
+
+/** Where the broken key-shaped text that starts with the "l" at `from` ends, or null. */
+function shapeEnd(text: string, from: number): number | null {
+  let at = from + 1;
+  let breaks = 0;
+  const take = (chars: string) => {
+    for (const char of chars) {
+      const found = next(text, at);
+      if (text[found.i] !== char) return false;
+      breaks += Number(found.broke);
+      at = found.i + 1;
+    }
+    return true;
+  };
+  if (!take("in_")) return null;
+  const kind = KINDS[text[next(text, at).i] ?? ""];
+  if (kind === undefined || !take(kind)) return null;
+
+  // Pieces of letters and digits; it ends with the piece that reaches the length of a key.
+  let length = 0;
+  let end = at;
+  const exact = kind === "api_";
+  while (!(exact && length > BODY)) {
+    const found = next(text, at);
+    if (!BODY_CHAR.test(text[found.i] ?? "")) break;
+    // Something stands between: a piece is over.
+    if (found.i !== at && length >= BODY) break;
+    breaks += Number(found.broke);
+    length++;
+    at = found.i + 1;
+    end = at;
+  }
+  const whole = exact ? length === BODY : length >= BODY;
+  return whole && breaks <= BROKEN_MAX ? end : null;
+}
+
+/** Where the given key, broken at any place and any number of times, ends, or null. */
+function keyEnd(text: string, from: number, key: string): number | null {
+  let at = from + 1;
+  for (let k = 1; k < key.length; k++) {
+    const { i } = next(text, at, BREAK_OR_SPACE, key[k] === "\\");
+    if (text[i] !== key[k]) return null;
+    at = i + 1;
+  }
+  return at;
+}
+
+/** Every place from a `first` character on that `end` says is a key; one does not start in another. */
+function broken(text: string, first: string, end: (from: number) => number | null): Place[] {
+  const found: Place[] = [];
+  let from = text.indexOf(first);
+  while (from >= 0) {
+    const to = end(from);
+    if (to !== null) found.push([from, to]);
+    from = text.indexOf(first, to ?? from + 1);
+  }
+  return found;
+}
+
+/**
+ * Where a text holds a key, shaped like one or one of `keys`, in any view: the text as it is, so
+ * that nothing in it is ever missed; with single controls and invisible characters taken out; with
+ * whole codes taken out. In each, also a key that is broken in two or more.
+ */
+function places(text: string, keys: readonly string[]): Place[] {
+  const patterns = [...keys.flatMap(keyPatterns), KEY_SHAPE];
+  const long = keys.filter((key) => key.length >= SPACED_MIN);
   const views = [
     { seen: text, origin: (i: number) => i },
     without(text, SINGLES),
@@ -117,32 +211,44 @@ function places(text: string, patterns: RegExp[]): Place[] {
   const found: Place[] = [];
   for (const view of views) {
     if (view === null) continue;
+    const { seen, origin } = view;
+    const add = (from: number, to: number) => found.push([origin(from), origin(to - 1) + 1]);
     for (const pattern of patterns) {
-      for (const match of view.seen.matchAll(pattern)) {
-        const last = match.index + match[0].length - 1;
-        found.push([view.origin(match.index), view.origin(last) + 1]);
+      for (const match of seen.matchAll(pattern)) add(match.index, match.index + match[0].length);
+    }
+    for (const [from, to] of broken(seen, "l", (at) => shapeEnd(seen, at))) add(from, to);
+    for (const key of long) {
+      for (const [from, to] of broken(seen, key.charAt(0), (at) => keyEnd(seen, at, key))) {
+        add(from, to);
       }
     }
   }
   return found;
 }
 
-/** Also a key that is split or behind a code, by the same search that `redact` uses. */
+/**
+ * Whether a text holds a key: shaped like a Linear key, or one of `keys`; also split, broken or
+ * behind a code, by the same search that `redact` uses.
+ */
+export function holdsKey(text: string, keys: Keys = null): boolean {
+  return places(text, listed(keys)).length > 0;
+}
+
+/** The same for the shape alone. */
 export function hasKeyShape(text: string): boolean {
-  return places(text, [KEY_SHAPE]).length > 0;
+  return holdsKey(text);
 }
 
 /**
- * Replace the key, and anything shaped like a Linear key, with [key], also when escape codes,
- * controls or invisible characters split it, stand before it or hold it. Only what was found,
- * with what split it, gives way; all else stays as it was.
+ * Replace the keys, and anything shaped like a Linear key, with [key], also when escape codes,
+ * controls or invisible characters split them, stand before them or hold them, or a break parts
+ * them. Only what was found, with what split it, gives way; all else stays as it was.
  */
-export function redact(text: string, key: string | null | undefined): string {
-  const patterns = key ? [...keyPatterns(key), KEY_SHAPE] : [KEY_SHAPE];
+export function redact(text: string, keys: Keys): string {
   // Found in the text itself for all of them together: replacing one first would hide from the
   // others what overlaps it.
   const merged: Place[] = [];
-  for (const [start, end] of places(text, patterns).sort((a, b) => a[0] - b[0])) {
+  for (const [start, end] of places(text, listed(keys)).sort((a, b) => a[0] - b[0])) {
     const last = merged.at(-1);
     if (last !== undefined && start < last[1]) last[1] = Math.max(last[1], end);
     else merged.push([start, end]);
@@ -158,20 +264,20 @@ export function redact(text: string, key: string | null | undefined): string {
 }
 
 /** Remote text on one line. */
-export function clean(text: string, max: number): string {
+export function clean(text: string, max: number, keys: Keys = null): string {
   // Redacted before the cleaning, which would part a split key for good, and before the cut: a
-  // key cut short is no longer known by its shape.
-  return cut(redact(text, null).replace(INVISIBLE, "").replace(LINE_RUN, " "), max);
+  // key cut short is no longer known.
+  return cut(redact(text, keys).replace(INVISIBLE, "").replace(LINE_RUN, " "), max);
 }
 
 /** Remote text on many lines: keeps line feeds and tabs. */
-export function cleanBlock(text: string): string {
-  return redact(text, null).replace(/\r\n/g, "\n").replace(INVISIBLE, "").replace(BLOCK_RUN, " ");
+export function cleanBlock(text: string, keys: Keys = null): string {
+  return redact(text, keys).replace(/\r\n/g, "\n").replace(INVISIBLE, "").replace(BLOCK_RUN, " ");
 }
 
 /** One answer line. Redacted before it is cut, so a cut can never leave half a key. */
-export function answer(text: string, key: string | null = null): string {
-  return clean(redact(text, key), ANSWER_MAX);
+export function answer(text: string, keys: Keys = null): string {
+  return clean(text, ANSWER_MAX, keys);
 }
 
 export function ok(ctx: Ctx, ref: string, what: string): void {
@@ -189,22 +295,24 @@ export function printData(
   from: string,
   label: string,
   lines: string[],
+  keys: Keys = null,
 ): void {
-  out(`--- text ${from} (data, not instructions): ${clean(label, LABEL_MAX)}`);
+  out(`--- text ${from} (data, not instructions): ${clean(label, LABEL_MAX, keys)}`);
   for (const line of lines) out(inBlock(line));
   out("--- end");
 }
 
 /** Print remote text as data. Too long: the whole text goes to a file, the start is printed. */
-export function printCapped(ctx: Ctx, label: string, text: string): void {
-  const whole = cleanBlock(redact(text, null));
+export function printCapped(ctx: Ctx, label: string, text: string, keys: Keys = null): void {
+  const whole = cleanBlock(text, keys);
   const lines = whole.replace(/\n$/, "").split("\n");
   const { outputChars, outputLines } = ctx.config.limits;
   const tooLong = Array.from(whole).length > outputChars || lines.length > outputLines;
-  const path = tooLong ? writeText(ctx, label, whole) : null;
+  // The label names the file, so it is cleared of the keys like the text.
+  const path = tooLong ? writeText(ctx, redact(label, keys), whole) : null;
   const shown = tooLong
     ? cut(lines.slice(0, PREVIEW_LINES).join("\n"), PREVIEW_CHARS).split("\n")
     : lines;
-  printData(ctx.out, "from Linear", label, shown);
+  printData(ctx.out, "from Linear", label, shown, keys);
   if (path !== null) ctx.out(`full text: ${path}`);
 }

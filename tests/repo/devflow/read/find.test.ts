@@ -7,6 +7,7 @@ import {
   add,
   comment,
   issue,
+  KEY,
   otherTeam,
   read,
   type Setup,
@@ -201,5 +202,15 @@ describe("linear find", () => {
 
   it("needs a word", async () => {
     expect((await (await setup()).run("linear find")).code).toBe(2);
+  });
+});
+
+describe("linear find with the known key in a title", () => {
+  it("prints no piece of it, also with an escape byte right before it", async () => {
+    const s = await setup();
+    issue(s.world, 14).title = `zebra \x1b${KEY} y`;
+    const r = await s.run("linear find zebra");
+    expect(r.out).toContain("zebra  ey] y");
+    expect(r.out).not.toContain(KEY.slice(1));
   });
 });

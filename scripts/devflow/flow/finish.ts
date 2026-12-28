@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Command, Ctx } from "../core/context.ts";
 import { answer, clean, Failure, ok, Refusal, UsageError } from "../core/output.ts";
 import { createState } from "../core/state.ts";
+import { isTaskBranch } from "./files.ts";
 import { linear } from "./linear.ts";
 import { boardRows, isOpen, type Request, readRequest, readRequests, readText } from "./request.ts";
 import { gitRead, type StepResult, step, stepFailed } from "./run.ts";
@@ -137,15 +138,6 @@ async function moveFollowUps(ctx: Ctx, r: Request): Promise<{ moved: number; lef
   );
   return { moved, left };
 }
-
-/** A developer's branch: never main or a request branch, never something git reads otherwise. */
-const isTaskBranch = (name: string) =>
-  name !== "" &&
-  name !== "main" &&
-  !name.startsWith("build/") &&
-  !name.startsWith("-") &&
-  // `a~1` and the like name a commit, not a branch.
-  !/[\s~^:]|@\{/.test(name);
 
 /**
  * A name that a shell takes as it is written. git allows `;`, `$(`, backticks and quotes, and the

@@ -188,6 +188,23 @@ describe("the lock", () => {
   }, 20_000);
 });
 
+describe("a value with a broken key in it", () => {
+  const MADE = ["lin", "api", "Zq9X".repeat(10)].join("_");
+
+  it.each([
+    ["a line end", `${MADE.slice(0, 20)}\n${MADE.slice(20)}`],
+    ["a tab", `${MADE.slice(0, 20)}\t${MADE.slice(20)}`],
+    ["backslashes", MADE.replaceAll("_", "\\_")],
+    ["a backslash inside", `${MADE.slice(0, 20)}\\${MADE.slice(20)}`],
+  ])("is still valid JSON after it was stored: %s", (_, key) => {
+    const folder = fresh();
+    createState(folder).write("queue", { text: `a ${key} z`, n: 1 });
+    const text = readFileSync(join(folder, "queue.json"), "utf8");
+    expect((JSON.parse(text) as { n: number }).n).toBe(1);
+    expect(createState(folder).read<{ n: number }>("queue")?.n).toBe(1);
+  });
+});
+
 describe("fetched texts", () => {
   it("hashes the text as it is, with null as empty", () => {
     expect(textHash(null)).toBe(textHash(""));

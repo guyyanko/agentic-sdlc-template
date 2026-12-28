@@ -24,6 +24,18 @@ import { gitRead } from "./run.ts";
 
 export const MAX_FILE_BYTES = 1_000_000;
 export const SAFE_BRANCH = /^[A-Za-z0-9._/-]+$/;
+/**
+ * A developer's own branch: never main or a request branch, never something git reads otherwise.
+ * Capitals do not matter: some disks open `Main` as `main`.
+ */
+export const isTaskBranch = (name: string) =>
+  name !== "" &&
+  fold(name) !== "main" &&
+  !fold(name).startsWith("build/") &&
+  !name.startsWith("-") &&
+  // `a~1` and the like name a commit, not a branch.
+  !/[\s~^:]|@\{/.test(name);
+
 const NAMES = 20;
 const BLOCK_LINES = 80;
 const BLOCK_CHARS = 4000;
@@ -288,7 +300,9 @@ export async function taskReport(
     const base = requestBase(r);
     within(base, join(base, "board.md"), `${r.id}/board.md`);
   }
-  const row = boardRows(r).find((one) => one.task.replace(/[*_~`]/g, "") === task);
+  const rows = boardRows(r).filter((one) => one.task.replace(/[*_~`]/g, "") === task);
+  if (rows.length > 1) throw new Refusal(`board.md has ${rows.length} rows for ${task}`);
+  const [row] = rows;
   const cell = (row?.branch ?? "").replace(/^`(.*)`$/, "$1");
   const branch = cell === "-" ? "" : cell;
   if (branch !== "" && !SAFE_BRANCH.test(branch)) {

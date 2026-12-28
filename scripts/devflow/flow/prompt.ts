@@ -3,12 +3,13 @@
 // reason against it is collected and nothing is written when there is one. Text that agents wrote
 // is only ever named by its path, never copied into a prompt.
 import { lstatSync, mkdirSync, readdirSync, realpathSync, type Stats } from "node:fs";
-import { join, relative } from "node:path";
-import { isInside } from "../core/config.ts";
+import { join, relative, sep } from "node:path";
+import { fold, isInside } from "../core/config.ts";
 import type { Command, Ctx } from "../core/context.ts";
-import { clean, ok, Refusal, redact, UsageError } from "../core/output.ts";
+import { clean, holdsKey, ok, Refusal, UsageError } from "../core/output.ts";
 import { replaceFile } from "../core/state.ts";
 import {
+  isTaskBranch,
   newestReview,
   openRequest,
   readChecked,
@@ -258,9 +259,11 @@ async function make(ctx: Ctx, asked: Asked): Promise<void> {
     }
   };
   const refuse = () => {
-    const count = reasons.length === 1 ? "1 reason" : `${reasons.length} reasons`;
+    // Two steps may find the same thing wrong; it is said once.
+    const said = [...new Set(reasons)];
+    const count = said.length === 1 ? "1 reason" : `${said.length} reasons`;
     return new Refusal(`${clean(asked.name, 40)}: no prompt was written, ${count} on stderr`, [
-      ...reasons,
+      ...said,
       ...there,
     ]);
   };
@@ -375,7 +378,20 @@ async function make(ctx: Ctx, asked: Asked): Promise<void> {
     else if (!SAFE_BRANCH.test(branch) || branch.startsWith("-")) {
       // Not quoted: it is text of a file.
       reasons.push(`the branch name of ${task} in board.md holds characters that are not allowed`);
+    } else if (!isTaskBranch(branch)) {
+      reasons.push(
+        `the branch of ${task} in board.md is no task's own: main, a request branch or a git form`,
+      );
     } else {
+      for (const other of rows) {
+        const name = clean(plain(other.task), 20);
+        const replaced = /^replaced\b/.test(plain(other.status).toLowerCase());
+        const cell = other.branch.replace(/^`(.*)`$/, "$1").trim();
+        // Capitals do not tell two branches apart on every disk.
+        if (plain(other.task) !== task && !replaced && fold(cell) === fold(branch)) {
+          reasons.push(`board.md gives ${task} and ${name} the same branch`);
+        }
+      }
       values.BRANCH = branch;
       const there = await gitRead(ctx, "rev-parse", "--verify", "-q", `refs/heads/${branch}`);
       if (there.code !== 0) reasons.push(`the branch of ${task} is gone from this checkout`);
@@ -522,8 +538,22 @@ async function make(ctx: Ctx, asked: Asked): Promise<void> {
       reasons.push(`<${slot}> holds a control character or a line break`);
     }
   }
+  // A folder's name could read as an instruction. Only what this checkout's path does not share
+  // is held to plain characters: the person's own folders may hold anything.
+  const own = realpathSync.native(ctx.root).split(sep);
+  for (const slot of ["WORKTREE", "REPORT"]) {
+    const value = values[slot];
+    if (!slots.has(slot) || value === undefined || value === NO_WORKTREE) continue;
+    const parts = value.split(sep);
+    let shared = 0;
+    while (shared < own.length && parts[shared] === own[shared]) shared++;
+    if (!/^[A-Za-z0-9._/-]*$/.test(parts.slice(shared).join("/"))) {
+      reasons.push(
+        `the folder of the worktree of ${task} holds characters that are not allowed: move it with git worktree move`,
+      );
+    }
+  }
   const key = ctx.env.DEVFLOW_LINEAR_KEY?.trim();
-  const holdsKey = (text: string) => redact(text, key) !== text;
   const sources: [string, string][] = [
     ["notes.md", values.NOTES ?? ""],
     ["--note", values.NOTE],
@@ -531,14 +561,14 @@ async function make(ctx: Ctx, asked: Asked): Promise<void> {
     [SAFETY, safety ?? ""],
     [PROMPTS, [prompt.text, ...paragraphs].join("\n")],
   ];
-  const keyed = sources.filter(([, text]) => holdsKey(text)).map(([source]) => source);
+  const keyed = sources.filter(([, text]) => holdsKey(text, key)).map(([source]) => source);
   for (const source of keyed) reasons.push(`${source} holds a key, or text shaped like one`);
   if (reasons.length > 0) throw refuse();
 
   const text = attempt(() => fillPrompt(file, name, values));
   if (text === undefined) throw refuse();
   reasons.push(...finishedProblems(text, safety, returnBlock(file, prompt, values)));
-  if (holdsKey(text)) reasons.push("the finished prompt holds a key, or text shaped like one");
+  if (holdsKey(text, key)) reasons.push("the finished prompt holds a key, or text shaped like one");
   const folder = join(r.dir, "prompts");
   if (entry(folder)?.isDirectory() === false) reasons.push("prompts/ is not a folder");
   if (reasons.length > 0) throw refuse();

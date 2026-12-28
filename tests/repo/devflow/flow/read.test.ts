@@ -71,6 +71,18 @@ describe("read of a request file", () => {
     expect(lines(run.out).at(-2)).toBe(`report: ${join(dir, "reports/WP-101-T3.md")}`);
   });
 
+  it("refuses a task with two rows in board.md when it needs the board for the report", async () => {
+    const row = "| T3 | x | G1 | dev | 0 | - |";
+    const { s } = await project({
+      "board.md": `| Task | Title | Group | Status | Rounds | Branch |\n|---|---|---|---|---|---|\n${row}\n${row}\n`,
+      "reports/T3.md": "## Summary\nreport\n",
+    });
+    const run = await s.run(["read", `${ID}/T3`]);
+    expect(run).toMatchObject({ code: 1, out: "REFUSED board.md has 2 rows for T3\n" });
+    put(s.request(ID), { "reviews/T3-r1.md": "## Summary\nreviewed\n" });
+    expect((await s.run(["read", `${ID}/T3`])).out).toContain("\n  reviewed\n");
+  });
+
   it("names the files when a task has neither", async () => {
     const { s } = await project({ "plan.md": "x" });
     const run = await s.run(["read", `${ID}/T3`]);

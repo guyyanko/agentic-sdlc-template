@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { ACME_CONFIG, add, issue, label, otherTeam, setup, state, uid } from "./helpers.ts";
+import { ACME_CONFIG, add, issue, KEY, label, otherTeam, setup, state, uid } from "./helpers.ts";
 
 const ids = (lines: string[]) => lines.map((l) => l.split(" ")[0]);
+
+/** No four letters of the key, and no start of it left before the cut mark. */
+const expectNoPiece = (out: string, where: string) => {
+  for (let i = 0; i + 4 <= KEY.length; i++) {
+    expect(out, where).not.toContain(KEY.slice(i, i + 4));
+  }
+  expect(out, where).not.toMatch(/ te?s?…/);
+};
 
 describe("linear board", () => {
   it("lists active work first, then by manual order, one line each", async () => {
@@ -187,5 +195,46 @@ describe("linear board", () => {
 
   it.each(["linear board everything", "linear board mine needs"])("%s exits 2", async (args) => {
     expect((await (await setup()).run(args)).code).toBe(2);
+  });
+});
+
+// The key of these tests has no shape of a Linear key: only knowing it hides it.
+describe("linear board with the known key in a title", () => {
+  /** The title of ACME-14, the only issue, and the line that board prints for it. */
+  async function lines(titles: string[]): Promise<string[]> {
+    const s = await setup();
+    s.world.issues = s.world.issues.filter((i) => i.number === 14);
+    const out: string[] = [];
+    for (const title of titles) {
+      issue(s.world, 14).title = title;
+      const r = await s.run("linear board");
+      expect(r.code, r.out + r.err).toBe(0);
+      out.push(r.out);
+    }
+    return out;
+  }
+
+  it("prints no piece of it at any place across the cut", async () => {
+    const titles = Array.from({ length: 30 }, (_, i) => `${"n".repeat(84 + i)} ${KEY}`);
+    const out = await lines(titles);
+    for (const [i, one] of out.entries()) expectNoPiece(one, `${i}`);
+    // The key really was in reach of the cut, and the line was cut.
+    expect(out.some((one) => one.includes("…"))).toBe(true);
+    expect(out.some((one) => one.includes("[key]"))).toBe(true);
+  });
+
+  it("prints no piece of it with an escape byte right before it", async () => {
+    const [out = ""] = await lines([`x \x1b${KEY} y`]);
+    expectNoPiece(out, "escape");
+    expect(out).toContain("x  ey] y");
+  });
+
+  it("hides it in the name of the assignee before that name is cut", async () => {
+    const s = await setup();
+    const grace = s.world.users.find((u) => u.id === uid(2, 3));
+    Object.assign(grace ?? {}, { displayName: `graceful hop ${KEY}` });
+    const r = await s.run("linear board");
+    expect(r.out).toContain("ACME-12 [Todo] graceful hop [key] ");
+    expectNoPiece(r.out, "assignee");
   });
 });

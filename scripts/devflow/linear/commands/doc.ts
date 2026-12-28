@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import type { Command, Ctx } from "../../core/context.ts";
 import { readInputFile, writeOutput } from "../../core/files.ts";
 import { knownKeys } from "../../core/key.ts";
-import { clean, hasKeyShape, ok, Refusal, UsageError } from "../../core/output.ts";
+import { clean, holdsKey, ok, Refusal, UsageError } from "../../core/output.ts";
 import { fetchedHash, rememberFetched, textHash } from "../../core/state.ts";
 import type { LinearClient } from "../client.ts";
 import type { Ids } from "../ids.ts";
@@ -106,7 +106,7 @@ async function put(ctx: Ctx, where: string, title: string, file: string): Promis
   } else {
     // "doc get" does not count such a text as fetched, so advising it would lead in a circle.
     const live = document.content ?? "";
-    if (hasKeyShape(live) || knownKeys(ctx.env, ctx.cwd).some((key) => live.includes(key))) {
+    if (holdsKey(live, knownKeys(ctx.env, ctx.cwd))) {
       throw new Refusal(`${ref} holds a Linear key or text like one; remove it in Linear`);
     }
     const known = fetchedHash(ctx.state, source, document.id);

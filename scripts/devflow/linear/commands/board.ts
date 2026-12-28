@@ -1,5 +1,6 @@
 // `devflow linear board`: one line per unfinished issue, live.
 import type { Command, Ctx } from "../../core/context.ts";
+import { knownKeys } from "../../core/key.ts";
 import { Refusal, UsageError } from "../../core/output.ts";
 import { boardLine, boardOrder, labelIds, printList, readIssues, unfinished } from "../read.ts";
 import { sameWorkspace } from "../workspace.ts";
@@ -34,7 +35,13 @@ async function run(ctx: Ctx, args: string[]): Promise<void> {
   }
   const { issues } = await readIssues(ctx, client, filter);
   if (issues.length === 0) ctx.out(NOTHING[view]);
-  else printList(ctx, issues.sort(boardOrder).map(boardLine));
+  else {
+    const keys = knownKeys(ctx.env, ctx.cwd);
+    printList(
+      ctx,
+      issues.sort(boardOrder).map((issue) => boardLine(issue, keys)),
+    );
+  }
 }
 
 export const command: Command = {

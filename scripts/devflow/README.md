@@ -42,12 +42,14 @@ template's form (one section and fence per prompt, `## Paragraphs`, the block). 
 it to and the line to give. The request's `notes.md` must say under `## All` what every agent must
 know, or `none`; a role, prompt or task may have a heading too. `--note`, `--from` and `--specialist`
 are in `--help`. It refuses, writing nothing: an unfilled slot; no safety, notes or return part; no
-brief, report or review that it needs; a task already merged; the wrong branch; a key in the text.
+brief, report or review that it needs; a task already merged; the wrong branch checked out; a task's
+branch that is no task's own (main, a request branch, another task's); an odd worktree folder name; a
+key in the text.
 
 `read` prints one section: of a request's file the Summary, of a document the one you name, or its
 list. Agents' text is marked as data, keys hidden, cut at 80 lines. A document's section is never
 cut (over 12000 characters it is refused). It refuses other places, links that lead out, `.env` and
-key files, and a section that is not there.
+key files, a section that is not there, and a task with two rows when it needs the board.
 
 ## Install and update
 

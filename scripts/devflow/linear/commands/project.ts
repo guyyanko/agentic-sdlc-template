@@ -2,7 +2,7 @@
 import type { Command, Ctx } from "../../core/context.ts";
 import { readInput } from "../../core/files.ts";
 import { knownKeys } from "../../core/key.ts";
-import { answer, clean, Failure, hasKeyShape, ok, Refusal, UsageError } from "../../core/output.ts";
+import { answer, clean, Failure, holdsKey, ok, Refusal, UsageError } from "../../core/output.ts";
 import { allPages, type LinearClient, LinearError } from "../client.ts";
 import * as gql from "../gql/work.ts";
 import type { Ids } from "../ids.ts";
@@ -36,7 +36,7 @@ export function checkName(ctx: Ctx, what: string, text: string): void {
   if (length < 1 || length > NAME_MAX || NOT_ONE_LINE.test(text)) {
     throw new UsageError(`the ${what} must be one line of 1 to ${NAME_MAX} characters`);
   }
-  if (hasKeyShape(text) || knownKeys(ctx.env, ctx.cwd).some((key) => text.includes(key))) {
+  if (holdsKey(text, knownKeys(ctx.env, ctx.cwd))) {
     throw new Refusal(`the ${what} holds a Linear key`);
   }
 }

@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -6,6 +6,7 @@ import {
   clean,
   cleanBlock,
   hasKeyShape,
+  holdsKey,
   ok,
   printCapped,
   printData,
@@ -268,8 +269,10 @@ describe("hasKeyShape", () => {
 
   it("judges a text without one as before", () => {
     expect(hasKeyShape(SHAPED)).toBe(true);
-    const plain = `lin_api_ then ${rest}\nlin_api_\n${rest} \x1b[1mbold\x1b[m a\u200bb`;
+    const plain = `lin_api_ then ${rest}\nlin_api_\n\n${rest} \x1b[1mbold\x1b[m a\u200bb`;
     expect(hasKeyShape(plain)).toBe(false);
+    // A key that is broken right after its prefix.
+    expect(hasKeyShape(`lin_api_\n${rest}`)).toBe(true);
   });
 });
 
@@ -379,6 +382,10 @@ describe("a whole key that an escape code swallows or holds", () => {
     ["the start of a key", "lin_api_\x1b"],
     ["almost the given key", `${KEY.slice(0, -1)}\x00`],
     ["whole keys behind codes", `\x1b${SHAPED}`],
+    ["line ends", "l\nt\r\n\n"],
+    ["tabs", `lin_api_${"\t".repeat(5_000)}t${"\t".repeat(5_000)}`],
+    ["backslashes", `lin_api_${"\\".repeat(100)}t\\ \\ `],
+    ["prefixes with line ends", "lin_api_\nlin_oauth_\nlin_\nwh_\n"],
   ])(
     "is quick with a million characters of %s",
     (_, part) => {
@@ -389,4 +396,193 @@ describe("a whole key that an escape code swallows or holds", () => {
     },
     60_000,
   );
+});
+
+/** A made-up personal key: 40 letters and digits after the prefix. */
+const MADE = ["lin", "api", "Zq9X".repeat(10)].join("_");
+const BREAKS: [string, string][] = [
+  ["a line end", "\n"],
+  ["a line end of Windows", "\r\n"],
+  ["a line end after a backslash", "\\\n"],
+  ["a line end with spaces and tabs around it", "  \t\n \t "],
+  ["a tab", "\t"],
+  ["a run of tabs", "\t\t\t\t\t"],
+  ["a backslash", "\\"],
+  ["a line end and then a backslash", "\n\\"],
+];
+const COLOUR = "\x1b[01;31m\x1b[K";
+const put = (key: string, at: number, what: string) => `${key.slice(0, at)}${what}${key.slice(at)}`;
+const positions = (key: string) => Array.from({ length: key.length - 1 }, (_, i) => i + 1);
+
+describe("a key that is broken", () => {
+  const KINDS = [
+    ["shaped like a key", MADE, null],
+    ["shaped like a token", ["lin", "oauth", "Zq9X".repeat(11)].join("_").slice(0, 50), null],
+    ["shaped like a secret", ["lin", "wh", "Zq9X".repeat(10)].join("_"), null],
+    ["given as the key", KEY, KEY],
+  ] as const;
+
+  it.each(BREAKS)("by %s is hidden whole at every position", (_, split) => {
+    for (const [kind, key, given] of KINDS) {
+      for (const at of positions(key)) {
+        for (const what of [split, `${COLOUR}${split}`, `${split}${COLOUR}`]) {
+          const text = `a ${put(key, at, what)} z`;
+          const where = `${kind} at ${at}: ${JSON.stringify(what)}`;
+          expect(redact(text, given), where).toBe("a [key] z");
+          expect(holdsKey(text, given), where).toBe(true);
+          if (given === null) expect(hasKeyShape(text), where).toBe(true);
+        }
+      }
+    }
+  });
+
+  it("is found with three line ends and tabs when only shaped, and not with four", () => {
+    const three = put(put(put(MADE, 30, "\n"), 20, "\t"), 10, "\n");
+    const four = put(three, 2, "\n");
+    expect(redact(three, null)).toBe("[key]");
+    expect(holdsKey(four)).toBe(false);
+    expect(redact(four, null)).toBe(four);
+  });
+
+  it("does not count backslashes among the three", () => {
+    const written = Array.from(put(put(put(MADE, 30, "\n"), 20, "\t"), 10, "\n"));
+    const text = written.map((c) => (c === "_" ? `\\${c}` : c)).join("");
+    expect(text.split("\\")).toHaveLength(3);
+    expect(redact(text, null)).toBe("[key]");
+    expect(redact(MADE.split("").join("\\"), null)).toBe("[key]");
+  });
+
+  it("is found in any number of places when it is the given key", () => {
+    for (const split of ["\n", "\t", "\\", " \\\n  ", " "]) {
+      expect(redact(`a ${Array.from(KEY).join(split)} z`, KEY), split).toBe("a [key] z");
+    }
+    // Shorter than eight characters: only as it is.
+    expect(holdsKey("abc\ndef", "abcdef")).toBe(false);
+    expect(holdsKey("abcd\nefgh", "abcdefgh")).toBe(true);
+    // A key with a backslash of its own.
+    expect(redact("a abcd\n\\efgh z", "abcd\\efgh")).toBe("a [key] z");
+  });
+
+  it.each([
+    ["a line end", "\n"],
+    ["a tab", "\t"],
+    ["a backslash", "\\"],
+  ])(
+    "is found when it is the given key with %s at one place and a space at another",
+    (_, split) => {
+      for (const text of [put(put(KEY, 12, " "), 5, split), put(put(KEY, 12, split), 5, " ")]) {
+        expect(redact(`a ${text} z`, KEY), JSON.stringify(text)).toBe("a [key] z");
+        expect(holdsKey(text, KEY), JSON.stringify(text)).toBe(true);
+      }
+    },
+  );
+
+  it("is not one across an empty line, or two line ends", () => {
+    for (const what of ["\n\n", "\n \n", "\r\n\r\n", "\n\t\n"]) {
+      const text = put(MADE, 12, what);
+      expect(redact(text, null), JSON.stringify(what)).toBe(text);
+      const given = put(KEY, 8, what);
+      expect(redact(given, KEY), JSON.stringify(what)).toBe(given);
+    }
+  });
+
+  it("has exactly 40 characters at the end of a piece for a personal key, 40 or more else", () => {
+    const api = (before: number, after: number) =>
+      ["lin", "api", `${"a".repeat(before)}\n${"b".repeat(after)}`].join("_");
+    const oauth = (before: number, after: number) =>
+      ["lin", "oauth", `${"a".repeat(before)}\n${"b".repeat(after)}`].join("_");
+    expect(holdsKey(api(4, 36))).toBe(true);
+    expect(holdsKey(api(4, 35))).toBe(false);
+    expect(holdsKey(api(4, 37))).toBe(false);
+    expect(holdsKey(oauth(4, 35))).toBe(false);
+    expect(holdsKey(oauth(4, 37))).toBe(true);
+    // The search ends with the piece that reaches the number: the next line stays.
+    expect(redact(`${oauth(4, 36)}\nnext line`, null)).toBe("[key]\nnext line");
+    expect(redact(`${api(4, 36)}\nnext line`, null)).toBe("[key]\nnext line");
+  });
+
+  it("leaves all else byte for byte, and the line after a whole key", () => {
+    const text = `\x1b[1m one\r\n${put(MADE, 12, "\r\n")}\r\n two\u200b\t\\`;
+    expect(redact(text, KEY)).toBe("\x1b[1m one\r\n[key]\r\n two\u200b\t\\");
+    for (const next of ["more text", "abc123", "\tindented"]) {
+      expect(redact(`${MADE}\n${next}`, null)).toBe(`[key]\n${next}`);
+    }
+  });
+
+  it("is hidden by the functions that clean, also when a line end would part it for good", () => {
+    const text = `a ${put(MADE, 12, "\n")} z`;
+    expect(clean(text, 200)).toBe("a [key] z");
+    expect(cleanBlock(text)).toBe("a [key] z");
+    expect(answer(text)).toBe("a [key] z");
+  });
+});
+
+describe("the given key inside a longer key-shaped text", () => {
+  it("hides the longer one to its end", () => {
+    const tail = "Zq9X".repeat(5);
+    const text = `a ${["lin", "api", "abcdefgh"].join("_")}${KEY}${tail} z`;
+    expect(redact(text, KEY)).toBe("a [key] z");
+  });
+});
+
+describe("a known key without Linear's shape", () => {
+  it("is told to the cleaning functions, which hide it before they clean and cut", () => {
+    for (const before of [0, 3, 6]) {
+      const text = `${"n".repeat(before)} ${KEY}`;
+      for (const shown of [clean(text, 12, [KEY]), answer(`\x1b${text}`, [KEY])]) {
+        expect(shown).not.toContain("tes");
+      }
+    }
+    // After an escape byte, cleaning reads the "[k" of the mark as part of a code.
+    expect(clean(`\x1b${KEY}`, 200, [KEY])).toBe(" ey]");
+    expect(cleanBlock(`\x1b${KEY}`, [KEY])).toBe(" ey]");
+    expect(redact(`${KEY} other-made-up`, [KEY, "other-made-up"])).toBe("[key] [key]");
+    // Not told, it stays, and the escape takes its first letter.
+    expect(clean(`\x1b${KEY}`, 200)).toBe(` ${KEY.slice(1)}`);
+  });
+
+  it("is hidden by printCapped in the label, the lines and the file", () => {
+    const ctx = small({ outputLines: 2 });
+    printCapped(ctx, `by ${KEY}`, `one \x1b${KEY}\ntwo\nthree\n`, [KEY]);
+    const out = ctx.lines.join("\n");
+    expect(out).not.toContain(KEY.slice(1));
+    expect(out).toContain("by [key]");
+    expect(out).toContain("one  ey]");
+    const file = /full text: (.+)$/.exec(ctx.lines.at(-1) ?? "")?.[1] as string;
+    expect(readFileSync(file, "utf8")).toBe("one  ey]\ntwo\nthree\n");
+  });
+});
+
+describe("text that only looks a bit like a broken key", () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const name = ["lin", "api", "key"].join("_");
+  const PREFIX = ["lin", "api", ""].join("_");
+  it.each([
+    ["a line that ends in the bare prefix", `keys start with ${PREFIX}\nThe rest is secret.`],
+    ["a short name and a commit id on the next line", `${name}\n${sha}`],
+    ["a short name and a commit id in the next cell", `| ${name} |\t${sha} |`],
+    ["a short name, a tab and a commit id", `${name}\t${sha}`],
+    ["a list of names", [name, `${PREFIX}url`, `${PREFIX}timeout`, name].join("\n")],
+    ["the name as markdown writes it", "set lin\\_api\\_key in the file"],
+    ["a Windows path", `C:\\tools\\lin\\api\\${"a".repeat(12)}\\bin\\node.exe`],
+    ["long base64 text", `${"QmFzZTY0".repeat(9)}\n${"QmFzZTY0".repeat(9)}\n`],
+  ])("is %s: nothing is changed or refused", (_, text) => {
+    expect(redact(text, KEY)).toBe(text);
+    expect(hasKeyShape(text)).toBe(false);
+  });
+
+  it("is no file of the project's documents and scripts", () => {
+    const root = join(import.meta.dirname, "../../../..");
+    const files = ["docs", ".claude/skills", ".claude/agents", "scripts"].flatMap((folder) =>
+      readdirSync(join(root, folder), { recursive: true, encoding: "utf8" })
+        .filter((one) => /\.(md|ts)$/.test(one) && !one.includes("node_modules"))
+        .map((one) => join(root, folder, one)),
+    );
+    expect(files.length).toBeGreaterThan(50);
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      expect(redact(text, KEY) === text, file).toBe(true);
+      expect(hasKeyShape(text), file).toBe(false);
+    }
+  });
 });

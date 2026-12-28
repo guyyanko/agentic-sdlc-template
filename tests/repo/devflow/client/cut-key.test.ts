@@ -133,6 +133,16 @@ describe("oneLine", () => {
     }
   });
 
+  it.each([
+    ["an escape byte right before the one in use", `\x1b${PLAIN}`, PLAIN],
+    ["a line end inside a shaped one", `${SHAPED.slice(0, 12)}\n${SHAPED.slice(12)}`, ""],
+    ["a tab inside the one in use", `${PLAIN.slice(0, 6)}\t${PLAIN.slice(6)}`, PLAIN],
+  ])("takes out %s before it cleans", (_name, key, inUse) => {
+    const line = oneLine(`found ${key} here`, 60, inUse);
+    // After an escape byte, cleaning reads the "[k" of the mark as part of a code.
+    expect(line).toBe(key.startsWith("\x1b") ? "found  ey] here" : "found [key] here");
+  });
+
   it("is measured by a search that finds a key cut short", () => {
     expect(across(3, SHAPED).slice(0, 8)).toMatch(PIECE);
     expect(across(3, PLAIN).slice(0, 8)).toMatch(PIECE);
