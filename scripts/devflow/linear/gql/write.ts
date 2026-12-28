@@ -32,6 +32,7 @@ export const BLOCKERS = `query WriteBlockers($id: String!, $after: String) {
     id
     identifier
     trashed
+    archivedAt
     inverseRelations(first: 250, after: $after) {
       nodes { id type issue { id identifier } }
       pageInfo { hasNextPage endCursor }
@@ -62,7 +63,7 @@ export const LOOK_ISSUE = `query WriteLookIssue($id: String!) {
 
 export const READ_ISSUE = `query WriteReadIssue($id: String!) {
   issue(id: $id) {
-    id identifier description trashed
+    id identifier description trashed archivedAt
     state { id name }
     assignee { id displayName }
   }

@@ -27,8 +27,11 @@ const MUTATIONS = [gql, work, setup]
     const name = /^\s*mutation (\w+)/.exec(doc)?.[1];
     return name === undefined ? [] : [{ name, doc }];
   });
-/** `setup` adds its labels with the client that reads, not with this one. */
-const WAITED = ADDS.filter((name) => name !== "SetupLabelCreate");
+/**
+ * `setup` adds its labels with the client that reads, not with this one. A blocker is sent again
+ * too, but only after a new look at its issue, which the client cannot make.
+ */
+const WAITED = ADDS.filter((name) => !["SetupLabelCreate", "WriteRelationCreate"].includes(name));
 const REPLACES = ["ClaimIssue", "WorkDocumentUpdate", "WorkProjectUpdate", "WriteIssueUpdate"];
 
 describe("a mutation that meets too many requests", () => {

@@ -46,6 +46,15 @@ const DEFAULT_LIMITS: Config["limits"] = {
   maxWaitSec: 20,
   fullRefreshHours: 24,
 };
+/** More than any project needs; a larger number is a slip that would only flood or hang. */
+const MAX_LIMITS: Config["limits"] = {
+  outputChars: 100_000,
+  outputLines: 2000,
+  listItems: 500,
+  fileBytes: 10_000_000,
+  maxWaitSec: 600,
+  fullRefreshHours: 8760,
+};
 
 type Obj = Record<string, unknown>;
 
@@ -260,6 +269,8 @@ export function parseConfig(value: unknown, root: string): Config {
     const least = field === "maxWaitSec" ? 0 : 1;
     if (typeof v !== "number" || !Number.isInteger(v) || v < least) {
       problems.push(`limits.${field}: must be a whole number, ${least} or more`);
+    } else if (v > MAX_LIMITS[field]) {
+      problems.push(`limits.${field}: must be ${MAX_LIMITS[field]} or less`);
     } else limits[field] = v;
   }
 

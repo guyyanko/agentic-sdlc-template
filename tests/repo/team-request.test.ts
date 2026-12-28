@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -1154,6 +1155,17 @@ describe.concurrent("request.sh close", () => {
     await w.git(cwd, "fetch", "-q", "origin", "main");
     await w.git(cwd, "merge", "-q", "--no-edit", ...how, "origin/main");
   };
+  /** A merge made by hand: these two parents and the content of `content`, as build/<id>'s tip. */
+  const mergeCommit = async (w: World, a: string, b: string, content: string) => {
+    const tree = `${content}^{tree}`;
+    const merge = await w.git(w.repo, "commit-tree", "-p", a, "-p", b, "-m", "merge", tree);
+    await w.git(w.repo, "reset", "-q", "--hard", merge);
+  };
+  /** A merge of `a` and `b` whose content is that of the older main, one commit below the newest. */
+  const takeBack = async (w: World, a: string, b: string, fetch = true) => {
+    if (fetch) await w.git(w.repo, "fetch", "-q", "origin", "main");
+    await mergeCommit(w, a, b, "origin/main~1");
+  };
   const closed = async (w: World, r: Ran) => {
     expect([r.code, r.err]).toEqual([0, ""]);
     expect(r.out).toContain(`RESULT ${ID} CLOSED\n`);
@@ -1231,6 +1243,21 @@ describe.concurrent("request.sh close", () => {
         await w.git(w.repo, "commit", "-q", "--allow-empty", "-m", "chore: nothing");
       },
     ],
+    [
+      "a merge that takes main back to an older state",
+      (w) => takeBack(w, "origin/main", "origin/main~1"),
+    ],
+    [
+      "a merge that takes main back, with the older parent first",
+      (w) => takeBack(w, "origin/main~1", "origin/main"),
+    ],
+    [
+      "a merge that takes back the main a late sync below it brought in",
+      async (w) => {
+        await lateMerge(w);
+        await takeBack(w, "HEAD", "origin/main~1", false);
+      },
+    ],
   ])("refuses %s, and removes nothing", async (_, make) => {
     const w = await withTask();
     const prHead = await squashed(w);
@@ -1240,6 +1267,131 @@ describe.concurrent("request.sh close", () => {
     const r = await closeMerged(w, prHead);
     expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED unmerged_commits\n`]);
     expect(await kept(w)).toEqual(before);
+  });
+
+  it.each([
+    ["older", "origin/main~1", "origin/main"],
+    ["newer", "origin/main", "origin/main~1"],
+  ])("closes a merge of two mains, the %s first, that has the newer's content", async (_, a, b) => {
+    const w = await withTask();
+    const prHead = await squashed(w);
+    await w.pushMain({ "m.txt": "main\n" });
+    await w.git(w.repo, "fetch", "-q", "origin", "main");
+    await mergeCommit(w, a, b, "origin/main");
+    await closed(w, await closeMerged(w, prHead));
+  });
+
+  it.each([
+    ["shares no history", 1],
+    ["cannot be read", 128],
+  ])("removes nothing when git says a late merge's history %s", async (_, exit) => {
+    const w = await withTask();
+    const prHead = await squashed(w);
+    expect((await w.req(["sync", ID])).out).toContain("SYNCED");
+    const before = await kept(w);
+    const real = (await exec("bash", ["-c", "command -v git"], w.tmp, w.env())).out.trim();
+    write(join(w.tmp, "bin"), {
+      git: `#!/usr/bin/env bash\n[ "$1 $2" = "merge-base --all" ] && exit ${exit}\nexec "${real}" "$@"\n`,
+    });
+    chmodSync(join(w.tmp, "bin", "git"), 0o755);
+    const r = await closeMerged(w, prHead);
+    rmSync(join(w.tmp, "bin", "git"));
+    expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED unmerged_commits\n`]);
+    expect(await kept(w)).toEqual(before);
+  });
+
+  it.each(["x", "y"])(
+    "refuses a merge that takes main back to %s, one of two sides the head took in",
+    async (side) => {
+      const w = await withTask();
+      // Main is a merge of the sides x and y.
+      const c = await w.clone("sides");
+      const base = await w.head(c);
+      const x = await w.commit(c, { "x.txt": "x\n" });
+      await w.git(c, "reset", "-q", "--hard", base);
+      const y = await w.commit(c, { "y.txt": "y\n" });
+      await w.git(c, "merge", "-q", "--no-edit", x);
+      await w.git(c, "push", "-q", "origin", "main");
+      await w.git(w.repo, "fetch", "-q", "origin", "main");
+      // The pull request's head took in both.
+      const tree = "HEAD^{tree}";
+      const both = await w.git(
+        w.repo,
+        ...["commit-tree", "-p", "HEAD", "-p", x, "-p", y, "-m", "merge", tree],
+      );
+      await w.git(w.repo, "reset", "-q", "--hard", both);
+      const one = side === "x" ? x : y;
+      await mergeCommit(w, "HEAD", one, one);
+      const before = await kept(w);
+      const r = await closeMerged(w, both);
+      expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED unmerged_commits\n`]);
+      expect(await kept(w)).toEqual(before);
+    },
+  );
+
+  /**
+   * The builder's work from a shallow clone: main moved on twice, the branch took the newest in,
+   * then got five commits, and its pull request was squash-merged.
+   */
+  const shallowed = async (depth: number) => {
+    const w = await withTask();
+    await w.pushMain({ "m1.txt": "main\n" });
+    await w.pushMain({ "m2.txt": "main\n" });
+    expect((await w.req(["sync", ID])).out).toContain("SYNCED");
+    for (let n = 1; n <= 5; n++) await w.commit(w.repo, { [`more-${n}.txt`]: "x\n" });
+    await w.git(w.repo, "push", "-q", "origin", BR);
+    const prHead = await w.head();
+    const files = ["a.txt", ...[1, 2, 3, 4, 5].map((n) => `more-${n}.txt`)];
+    await w.pushMain(Object.fromEntries(files.map((f) => [f, "x\n"])));
+    const dir = join(w.tmp, "shallow");
+    await w.git(
+      w.tmp,
+      ...["clone", "-q", "--depth", `${depth}`, "--no-single-branch", `file://${w.origin}`, dir],
+    );
+    await w.git(dir, "switch", "-q", BR);
+    cpSync(join(w.repo, ".build"), join(dir, ".build"), { recursive: true });
+    expect(await w.git(dir, "rev-parse", "--is-shallow-repository")).toBe("true");
+    const close = () => w.req(["close", ID], dir, { STUB_GH_VIEW: view("MERGED", prHead) });
+    return { w, dir, prHead, close };
+  };
+  const SHALLOW =
+    `This clone is shallow: what a merge in ${BR} took in cannot be told. Nothing was removed. ` +
+    "Run git fetch --unshallow, then close again.\n";
+
+  it("closes a squash-merged branch in a shallow clone", async () => {
+    const { w, close } = await shallowed(1);
+    const r = await close();
+    expect([r.code, r.err]).toEqual([0, ""]);
+    expect(await w.remoteSha(BR)).toBe("");
+  });
+
+  it("removes nothing in a shallow clone for a merge that takes main back", async () => {
+    const { w, dir, prHead, close } = await shallowed(4);
+    // The older main, which the cut leaves without its tie to the branch.
+    const older = await w.git(dir, "rev-parse", "origin/main~2");
+    const merge = await w.git(
+      dir,
+      ...["commit-tree", "-p", "HEAD", "-p", older, "-m", "merge", `${older}^{tree}`],
+    );
+    await w.git(dir, "reset", "-q", "--hard", merge);
+    const r = await close();
+    expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED shallow_clone\n`]);
+    expect(await w.git(dir, "rev-parse", BR)).toBe(merge);
+    expect(await w.remoteSha(BR)).toBe(prHead);
+  });
+
+  it("keeps an ordinary late sync in a shallow clone, and closes once history is whole", async () => {
+    // Deep enough to merge in, and still not whole.
+    const { w, dir, prHead, close } = await shallowed(7);
+    await lateMerge(w, dir);
+    const r = await close();
+    expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED shallow_clone\n`]);
+    expect(r.err).toBe(SHALLOW);
+    expect(await w.remoteSha(BR)).toBe(prHead);
+    await w.git(dir, "fetch", "-q", "--unshallow");
+    const again = await close();
+    expect([again.code, again.err]).toEqual([0, ""]);
+    expect(await w.remoteSha(BR)).toBe("");
   });
 
   const log = (w: World, id = ID) =>
@@ -1469,6 +1621,22 @@ exec "${real}" "$@"
       await expectMoved(w, r, "here", `origin's build/${ID}`);
       expect(await late(w, w.repo)).toBe("late");
       expect(await w.remoteSha(BR)).toBe("");
+    },
+  );
+
+  it.each(["switch", "update-ref"])(
+    "closes when the local branch is gone just before `git %s`",
+    async (moment) => {
+      const { w, prHead } = await claimed();
+      const restore = await meddle(w, moment, `"$G" -C "${w.repo}" update-ref -d refs/heads/${BR}`);
+      const r = await closeMerged(w, prHead);
+      await restore();
+      expect([r.code, r.err]).toEqual([0, ""]);
+      expect(r.out).toContain(`RESULT ${ID} CLOSED\n`);
+      expect(await w.gitMaybe(w.repo, "rev-parse", "-q", "--verify", `refs/heads/${BR}`)).toBe("");
+      expect(await w.remoteSha(BR)).toBe("");
+      expect(await w.remoteSha("claim/db-schema")).toBe("");
+      expect(w.meta()).toContain("status=done\n");
     },
   );
 

@@ -242,17 +242,18 @@ export async function readComments(client: LinearClient, id: string): Promise<Co
 
 // ---------- lists ----------
 
+/** Active work first, so that a list that is cut short still shows it. */
 const STATE_TYPES = [
+  "started",
+  "unstarted",
   "triage",
   "backlog",
-  "unstarted",
-  "started",
   "completed",
   "canceled",
   "duplicate",
 ];
 
-/** By state, then by the manual order. */
+/** By the type of the state, then the state, then the manual order. */
 export function boardOrder(a: Issue, b: Issue): number {
   return (
     STATE_TYPES.indexOf(a.state.type) - STATE_TYPES.indexOf(b.state.type) ||

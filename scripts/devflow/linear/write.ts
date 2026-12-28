@@ -50,6 +50,7 @@ export type LiveIssue = {
   identifier: string;
   description: string | null;
   trashed: boolean | null;
+  archivedAt: string | null;
   state: { id: string; name: string };
   assignee: { id: string; displayName: string } | null;
 };
@@ -73,6 +74,8 @@ type Operation = {
    * Throws `NotKnown` when the record shows neither.
    */
   confirm?(client: LinearClient, w: Write): Promise<object | null>;
+  /** After "too many requests": wait, look again with `check`, and only then send once more. */
+  looksAfterWait?: true;
   /** Reads what is needed first, then gives the one call that writes. */
   prepare(client: LinearClient, w: Write): Promise<() => Promise<object>>;
 };
@@ -135,23 +138,26 @@ export const isUuid = (text: string) => UUID.test(text);
 
 /**
  * The mutations that only add a record. After "too many requests" nothing was written, so one of
- * these may be sent again once the wait that Linear names is over.
+ * these may be sent again once the wait that Linear names is over. A blocker is not one: its issue
+ * may be archived or deleted during the wait, so `deliver` looks again before it sends it again.
  */
 const ONLY_ADDS = new Set([
   gql.ISSUE_CREATE,
   gql.COMMENT_CREATE,
-  gql.RELATION_CREATE,
   work.DOCUMENT_CREATE,
   work.PROJECT_CREATE,
   work.PROJECT_UPDATE_CREATE,
   work.MILESTONE_CREATE,
 ]);
 
+/** A client that can also sit out a wait that Linear names, when it is within `maxWaitSec`. */
+type WritingClient = LinearClient & { pause?(sec: number | undefined): Promise<boolean> };
+
 /**
  * The client of every command that writes. It never waits and sends again for a mutation that
  * replaces something: the look and the decision before it are old by the end of the wait.
  */
-function writingClient(ctx: Ctx): LinearClient {
+function writingClient(ctx: Ctx): WritingClient {
   const options = ctx.clientOptions();
   const waits = createClient(options);
   // -1: not after a wait of 0 seconds either.
@@ -159,6 +165,11 @@ function writingClient(ctx: Ctx): LinearClient {
   return {
     query: waits.query,
     mutate: (doc, vars) => (ONLY_ADDS.has(doc) ? waits : once).mutate(doc, vars),
+    async pause(sec) {
+      if (sec === undefined || sec > options.maxWaitSec) return false;
+      await new Promise((resolve) => setTimeout(resolve, sec * 1000));
+      return true;
+    },
   };
 }
 
@@ -219,6 +230,16 @@ export function notDeleted(issue: { identifier: string; trashed: boolean | null 
   if (issue.trashed === true) throw new Refusal(`${issue.identifier} is deleted in Linear`);
 }
 
+/**
+ * `set` changes nothing on an archived issue; the words are those of `claim`. After `notDeleted`:
+ * a deleted issue is archived too.
+ */
+export function notArchived(issue: { identifier: string; archivedAt: string | null }): void {
+  if (issue.archivedAt) {
+    throw new Refusal(`${issue.identifier} is archived in Linear; restore it there first`);
+  }
+}
+
 async function mutate(
   client: LinearClient,
   doc: string,
@@ -242,13 +263,11 @@ type Blocker = { id: string; type: string; issue: { id: string; identifier: stri
 /** The relation that is there already, by its own id or by the pair it joins. */
 async function findBlocker(client: LinearClient, w: Write): Promise<object | null> {
   const blocker = String(w.input.issueId);
-  let blocked: { id: string; identifier: string; trashed: boolean | null } | undefined;
+  type Blocked = Pick<LiveIssue, "id" | "identifier" | "trashed" | "archivedAt">;
+  let blocked: Blocked | undefined;
   const relations = await allPages<Blocker>(async (after) => {
     const { issue } = await client.query<{
-      issue: {
-        id: string;
-        identifier: string;
-        trashed: boolean | null;
+      issue: Blocked & {
         inverseRelations: {
           nodes: Blocker[];
           pageInfo: { hasNextPage: boolean; endCursor: string | null };
@@ -264,7 +283,8 @@ async function findBlocker(client: LinearClient, w: Write): Promise<object | nul
   // Sent already, by its own id: that stands, whatever became of the issue since.
   const own = relations.find((r) => r.id === w.clientId);
   if (own) return { id: own.id, existing: false };
-  notDeleted(blocked as NonNullable<typeof blocked>);
+  notDeleted(blocked as Blocked);
+  notArchived(blocked as Blocked);
   const pair = relations.find(
     (r) => r.type === "blocks" && (r.issue.id === blocker || r.issue.identifier === blocker),
   );
@@ -594,6 +614,7 @@ const OPERATIONS: Record<WriteOp, Operation> = {
       const there = (remote.description ?? "").trim() === String(w.input.description).trim();
       if (!unchanged && there && maybeWritten) return remote;
       notDeleted(remote);
+      notArchived(remote);
       // Still the text the change was made from: send it, also when it was sent before.
       if (unchanged || there) return null;
       const again = `run "show ${remote.identifier} body" again`;
@@ -632,6 +653,7 @@ const OPERATIONS: Record<WriteOp, Operation> = {
     },
   },
   relationCreate: {
+    looksAfterWait: true,
     // Always: a blocker that is there is not set a second time.
     check: findBlocker,
     find: findBlocker,
@@ -665,9 +687,10 @@ export function usesRememberedIds(w: { op?: WriteOp; input: Record<string, unkno
 }
 
 /** Send one write and see to it that it is there once. Never throws. */
-export async function deliver(client: LinearClient, w: Entry): Promise<Delivery> {
+export async function deliver(client: WritingClient, w: Entry): Promise<Delivery> {
   let maybeWritten = w.attempted;
   let rejected = false;
+  let waited = false;
   const done = (returned: object): Delivery => ({ status: "done", returned, rejected });
   try {
     neverLate(w);
@@ -680,6 +703,11 @@ export async function deliver(client: LinearClient, w: Entry): Promise<Delivery>
         return done(await send());
       } catch (error) {
         if (!(error instanceof LinearError)) throw error;
+        // Nothing was written by this send.
+        if (error.kind === "rate_limited" && operation.looksAfterWait && !waited) {
+          waited = (await client.pause?.(error.retryAfterSec)) === true;
+          if (waited) continue;
+        }
         if (error.kind === "uncertain") {
           maybeWritten = true;
           // Once more, after the same look as before.

@@ -111,6 +111,19 @@ describe("finish with the real request.sh", () => {
     expect(backlogText(s)).toBe(MOVED);
   });
 
+  it("leaves an archived issue alone with a note and answers OK", async () => {
+    const s = await merged({ linear: true });
+    issue(s).archivedAt = "2026-01-06T09:00:00.000Z";
+    const run = await s.run(FINISH);
+    expect(run.code, run.out + run.err).toBe(0);
+    expect(last(run.out)).toBe(`OK ${DEMO} closed; 1 follow-up moved to the backlog`);
+    expect(run.err).toContain(
+      "REFUSED ACME-14 is archived in Linear; restore it there first\nnote: a later finish leaves ACME-14 as it is; after restoring it, set it to Done by hand\n",
+    );
+    expect(stateName(s)).toBe("In Review");
+    expect(s.fake?.requests.map((r) => r.operation)).not.toContain("WriteIssueUpdate");
+  });
+
   it.each([
     ["merged yet", "OPEN", `REFUSED the pull request of ${DEMO} is not merged yet`],
     ["readable", "", "FAILED GH_FAILED"],
@@ -785,6 +798,25 @@ describe("finish around a stub request.sh", () => {
       `left over: task-b (T2, failed); look at it, then: request.sh cleanup ${DEMO} task-b`,
     ]);
     expect(await s.git("branch", "--list", "task-*")).toMatch(/task-a[\s\S]*task-b/);
+  });
+
+  it.each([
+    ["a semicolon", "task;touch-x"],
+    ["a command substitution", "task$(touch-x)"],
+    ["a backtick", "task`touch-x`"],
+    ["a single quote", "task'x"],
+    ["a double quote", 'task"x'],
+  ])("names a branch with %s and prints no command for it", async (_, name) => {
+    const s = await stubbed({
+      "board.md": `| Task | Status | Branch |\n|---|---|---|\n| T1 | merged | ${name} |\n| T2 | merged | ok/a.b_c-1 |\n`,
+    });
+    await s.git("branch", name);
+    await s.git("branch", "ok/a.b_c-1");
+    const out = lines((await s.run(FINISH)).out);
+    expect(out.slice(0, -1)).toEqual([
+      `left over: ${name} (T1, merged); its name has unusual characters, look at it by hand`,
+      `left over: ok/a.b_c-1 (T2, merged); look at it, then: request.sh cleanup ${DEMO} ok/a.b_c-1`,
+    ]);
   });
 
   it("lists at most 20 leftovers and says how many more there are", async () => {

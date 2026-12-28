@@ -528,6 +528,11 @@ describe("set state= from=", SLOW, () => {
     ["moves the issue to Todo", { stateId: uid(3, 2) }, "is Todo, not In Progress or In Review"],
     ["takes the issue", { assigneeId: uid(2, 3) }, "is assigned to grace"],
     ["deletes the issue", { trashed: true }, "is deleted in Linear"],
+    [
+      "archives the issue",
+      { archivedAt: "2026-01-06T09:00:00.000Z" },
+      "is archived in Linear; restore it there first",
+    ],
   ])(
     "looks at the issue again after that, and refuses when a person %s",
     async (_, theirs, why) => {

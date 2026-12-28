@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { main } from "../../../../scripts/devflow/cli.ts";
 import { runCli } from "../fake/index.ts";
-import { asked, list, queue, withRig } from "./helpers.ts";
+import { asked, list, queue, rejected, withRig } from "./helpers.ts";
 
 const rigged = withRig();
 
@@ -117,5 +117,177 @@ describe("claim of an issue that is deleted or archived", () => {
     Object.assign(trash(), { trashed: false, archivedAt: null });
     expect((await t.run(...CLAIM)).code).toBe(0);
     expect(asked(t, "ClaimIssue")).toHaveLength(1);
+  });
+});
+
+const ARCHIVED = "REFUSED ACME-14 is archived in Linear; restore it there first\n";
+
+/** Every option of `set`, alone and next to a blocker. `body=` gets the file of `show ID body`. */
+const CHANGES: [string, string[]][] = [
+  ["state=", ["state=inReview"]],
+  ["state= from=", ["state=inReview", "from=todo"]],
+  ["state= holder=", ["state=inReview", "holder=me"]],
+  ["+label", ["+web"]],
+  ["-label", ["-work-package"]],
+  ["assignee=me", ["assignee=me"]],
+  ["assignee=none", ["assignee=none"]],
+  ["body=", ["body="]],
+  ["section=", ["section=plan.md"]],
+  ["blocked-by=", ["blocked-by=ACME-3"]],
+  ["+label blocked-by=", ["+web", "blocked-by=ACME-3"]],
+  ["section= blocked-by=", ["section=plan.md", "blocked-by=ACME-3"]],
+];
+
+/** The arguments of a change, with its files written. */
+async function prepared(args: string[]): Promise<string[]> {
+  const t = rigged();
+  t.file("plan.md", "## Plan\nSteps\n");
+  if (!args.includes("body=")) return args;
+  const shown = await t.run("show", "ACME-14", "body");
+  const file = /^full text: (.+)$/m.exec(shown.out)?.[1] as string;
+  writeFileSync(file, "A made-up new text\n");
+  return args.map((a) => (a === "body=" ? `body=${file}` : a));
+}
+
+const asItWas = () => {
+  const { stateId, labelIds, assigneeId, description } = rigged().issue(14);
+  return { stateId, labelIds: [...labelIds], assigneeId, description };
+};
+
+describe("set of an issue that is archived", () => {
+  it.each(CHANGES)("is refused with nothing sent or queued: %s", async (_, change) => {
+    const t = rigged();
+    const args = await prepared(change);
+    archive();
+    const before = asItWas();
+    const relations = t.world.relations.length;
+    const r = await t.run("set", "ACME-14", ...args);
+    expect(r).toMatchObject({ out: ARCHIVED, code: 1 });
+    expect(t.writes()).toEqual([]);
+    expect(queue(t)).toEqual([]);
+    expect(asItWas()).toEqual(before);
+    expect(t.world.relations).toHaveLength(relations);
+  });
+
+  it.each(CHANGES)("is made once it is not archived (positive control): %s", async (_, change) => {
+    const t = rigged();
+    const args = await prepared(change);
+    const r = await t.run("set", "ACME-14", ...args);
+    expect(r.code, r.out + r.err).toBe(0);
+    expect(r.out).toMatch(/^OK ACME-14 /);
+  });
+
+  it.each(CHANGES)("calls a deleted one deleted, not archived: %s", async (_, change) => {
+    const t = rigged();
+    const args = await prepared(change);
+    trash();
+    const r = await t.run("set", "ACME-14", ...args);
+    expect(r.out).toBe("REFUSED ACME-14 is deleted in Linear\n");
+    expect(t.writes()).toEqual([]);
+    expect(queue(t)).toEqual([]);
+  });
+
+  it("says that it is archived, not that the text changed, for body= from an old file", async () => {
+    const t = rigged();
+    const args = await prepared(["body="]);
+    Object.assign(archive(), { description: "A person wrote this" });
+    expect((await t.run("set", "ACME-14", ...args)).out).toBe(ARCHIVED);
+  });
+
+  it.each([
+    ["a section", ["section=plan.md"]],
+    ["a blocker", ["blocked-by=ACME-3"]],
+  ])("is refused when %s that waited is sent", async (_, change) => {
+    const t = rigged();
+    const args = await prepared(change);
+    // The workspace is remembered, so that the change can wait.
+    expect((await t.run("set", "ACME-16", "+web")).code).toBe(0);
+    // A blocker waits with Linear away. A section reads Linear first, so it waits when the update
+    // gets no answer and the look after it fails.
+    const blocker = change[0]?.startsWith("blocked-by");
+    if (!blocker) {
+      t.fake.before("WriteIssueUpdate", () => {
+        t.fake.fail({ operation: "WriteReadIssue", kind: "http_500" });
+      });
+      t.fake.fail({ operation: "WriteIssueUpdate", kind: "timeout_before" });
+    }
+    const waits = blocker ? t.away : t.run;
+    expect((await waits("set", "ACME-14", ...args)).out).toMatch(/^OK ACME-14 queued: /);
+    archive();
+    t.fake.requests.length = 0;
+    await t.run("set", "ACME-16", "-web");
+    expect(queue(t)).toEqual([]);
+    expect(rejected(t)).toMatchObject([
+      { why: "ACME-14 is archived in Linear; restore it there first" },
+    ]);
+    expect(asked(t, "WriteRelationCreate")).toEqual([]);
+    expect(t.issue(14).description).toBeNull();
+  });
+});
+
+describe("a blocker that Linear asks to send later", () => {
+  const CREATE = "WriteRelationCreate";
+  const SET = ["set", "ACME-14", "blocked-by=ACME-3"];
+  const busy = (retryAfterSec: number, times = 1) =>
+    rigged().fake.fail({ operation: CREATE, kind: "rate_limit", retryAfterSec, times });
+  const looksAndSends = () =>
+    rigged()
+      .fake.requests.map((r) => r.operation)
+      .filter((o) => o === CREATE || o === "WriteBlockers");
+  const WHY = [
+    ["archived", archive, "ACME-14 is archived in Linear; restore it there first"],
+    ["deleted", trash, "ACME-14 is deleted in Linear"],
+  ] as const;
+
+  it("is sent again after a new look at the issue (positive control)", async () => {
+    const t = rigged();
+    busy(0);
+    expect((await t.run(...SET)).out).toBe("OK ACME-14 blocked by ACME-3\n");
+    expect(looksAndSends()).toEqual(["WriteBlockers", CREATE, "WriteBlockers", CREATE]);
+  });
+
+  it.each(WHY)("is not sent again to an issue that is %s during the wait", async (_, make, why) => {
+    const t = rigged();
+    const before = t.world.relations.length;
+    t.fake.before(CREATE, () => void make());
+    busy(0);
+    const r = await t.run(...SET);
+    expect(r).toMatchObject({ out: `REFUSED ${why}\n`, code: 1 });
+    expect(looksAndSends()).toEqual(["WriteBlockers", CREATE, "WriteBlockers"]);
+    expect(t.world.relations).toHaveLength(before);
+    expect(queue(t)).toEqual([]);
+  });
+
+  it.each(WHY)(
+    "is dropped, when it waited, for an issue %s in that moment",
+    async (_, make, why) => {
+      const t = rigged();
+      const before = t.world.relations.length;
+      expect((await t.run("set", "ACME-16", "+web")).code).toBe(0);
+      expect((await t.away(...SET)).out).toMatch(/^OK ACME-14 queued: /);
+      t.fake.before(CREATE, () => void make());
+      busy(0);
+      const flush = await t.run("set", "ACME-16", "-web");
+      expect(flush.err).not.toContain("sent 1 waiting change");
+      expect(rejected(t)).toMatchObject([{ why }]);
+      expect(queue(t)).toEqual([]);
+      expect(t.world.relations).toHaveLength(before);
+    },
+  );
+
+  it("is sent once when the wait is longer than maxWaitSec", async () => {
+    const t = rigged();
+    busy(21);
+    const r = await t.run(...SET);
+    expect(r.out).toMatch(/^FAILED Linear says there were too many requests/);
+    expect(looksAndSends()).toEqual(["WriteBlockers", CREATE]);
+  });
+
+  it("waits only once", async () => {
+    const t = rigged();
+    busy(0, 3);
+    const r = await t.run(...SET);
+    expect(r.out).toMatch(/^FAILED Linear says there were too many requests/);
+    expect(looksAndSends().filter((o) => o === CREATE)).toHaveLength(2);
   });
 });

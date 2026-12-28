@@ -4,14 +4,39 @@ import { ACME_CONFIG, add, issue, label, otherTeam, setup, state, uid } from "./
 const ids = (lines: string[]) => lines.map((l) => l.split(" ")[0]);
 
 describe("linear board", () => {
-  it("lists every unfinished issue by state, then manual order, one line each", async () => {
+  it("lists active work first, then by manual order, one line each", async () => {
     const s = await setup();
     const r = await s.run("linear board");
     expect(r.code).toBe(0);
-    // Todo before the started states; inside a state by sortOrder, not by number.
-    expect(ids(r.lines)).toEqual([20, 16, 10, 11, 12, 14, 15, 13, 3].map((n) => `ACME-${n}`));
+    // The started states before Todo; inside a state by sortOrder, not by number.
+    expect(ids(r.lines)).toEqual([13, 3, 20, 16, 10, 11, 12, 14, 15].map((n) => `ACME-${n}`));
     expect(r.lines).toContain("ACME-12 [Todo] grace work-package · Made-up work 12");
     expect(r.lines).toContain("ACME-14 [Todo] - work-package · Made-up work 14");
+  });
+
+  it("orders started, unstarted, triage, then backlog", async () => {
+    const s = await setup();
+    s.world.issues = s.world.issues.filter((i) => i.number === 14);
+    const teamId = uid(1, 1);
+    s.world.states.push({ id: uid(3, 70), teamId, name: "Triage", type: "triage", position: 0 });
+    add(s.world, 21, { stateId: state(s.world, "Backlog"), sortOrder: 1 });
+    add(s.world, 22, { stateId: uid(3, 70), sortOrder: 2 });
+    add(s.world, 23, { stateId: state(s.world, "In Progress"), sortOrder: 3000 });
+    const r = await s.run("linear board");
+    expect(ids(r.lines)).toEqual([23, 14, 22, 21].map((n) => `ACME-${n}`));
+  });
+
+  it("shows three issues in progress among 40 in the backlog", async () => {
+    const s = await setup();
+    const [template] = s.world.issues.filter((i) => i.number === 14);
+    s.world.issues = [template as (typeof s.world.issues)[number]];
+    Object.assign(s.world.issues[0] ?? {}, { stateId: state(s.world, "Backlog") });
+    for (let n = 101; n < 140; n++) add(s.world, n, { stateId: state(s.world, "Backlog") });
+    for (const n of [201, 202, 203]) add(s.world, n, { stateId: state(s.world, "In Progress") });
+    const r = await s.run("linear board");
+    expect(r.lines).toHaveLength(31);
+    expect(ids(r.lines.slice(0, 3))).toEqual(["ACME-201", "ACME-202", "ACME-203"]);
+    expect(r.lines[30]).toBe("… and 13 more");
   });
 
   it("leaves out the issues of another team", async () => {
@@ -37,7 +62,7 @@ describe("linear board", () => {
 
   it("mine lists what any of my accounts has", async () => {
     const s = await setup();
-    expect(ids((await s.run("linear board mine")).lines)).toEqual(["ACME-15", "ACME-13"]);
+    expect(ids((await s.run("linear board mine")).lines)).toEqual(["ACME-13", "ACME-15"]);
   });
 
   it("inflight lists the started ones", async () => {

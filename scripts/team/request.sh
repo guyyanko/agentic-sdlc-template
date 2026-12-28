@@ -934,14 +934,23 @@ need_into_main() { # id json how-to-go-on [what-to-say-without-a-base]
 into_main_advice() { # id
   echo "The pull request was merged into another branch than main, so nothing was removed. Open one into main with request.sh pr $1, merge it, then run this again."
 }
-# 0 when commit $1 is a merge that adds nothing: its content is that of a parent which is on $2 (main).
+# 0 when commit $1 is a merge that adds nothing: its content is that of the newest main it took in. That is a parent
+# which is on $2 (main) and holds all of main that any parent holds; an older one would take main back.
 adds_nothing() { # sha main
-  local tree="" p="" parents=()
+  local tree="" p="" o="" base="" bases="" parents=()
   parents=($(git rev-parse "$1^@"))
   [ "${#parents[@]}" -ge 2 ] || return 1
   tree=$(git rev-parse "$1^{tree}")
   for p in "${parents[@]}"; do
-    if [ "$(git rev-parse "$p^{tree}")" = "$tree" ] && git merge-base --is-ancestor "$p" "$2" 2>/dev/null; then return 0; fi
+    [ "$(git rev-parse "$p^{tree}")" = "$tree" ] && git merge-base --is-ancestor "$p" "$2" 2>/dev/null || continue
+    for o in "${parents[@]}"; do
+      # "Nothing in common" fails too: it is also what git says when the history between them is not here.
+      bases=$(git merge-base --all "$o" "$2" 2>/dev/null) || return 1
+      for base in $bases; do
+        git merge-base --is-ancestor "$base" "$p" 2>/dev/null || continue 3
+      done
+    done
+    return 0
   done
   return 1
 }
@@ -979,6 +988,10 @@ close_keeps_work() { # id head [no-pr]
     fi
     newer=$(git rev-list "$sha" --not "${not[@]}" 2>/dev/null) || { res "$id FETCH_FAILED"; exit 1; }
     for c in $newer; do
+      # A shallow clone may show an older main and hide a newer one, so no merge is excused in one.
+      if git rev-parse -q --verify "$c^2" >/dev/null && [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != false ]; then
+        close_refused "$id" shallow_clone "This clone is shallow: what a merge in $rb took in cannot be told. Nothing was removed. Run git fetch --unshallow, then close again."
+      fi
       adds_nothing "$c" "$main" && continue
       [ -z "$nopr" ] || close_refused "$id" unmerged_commits "--no-pr is for a spike. Commits $where are not in main; nothing was removed. Open a pull request: request.sh pr $id"
       close_refused "$id" unmerged_commits "$rb has unmerged commits $where; nothing was removed. Open a pull request: request.sh pr $id"
@@ -1014,7 +1027,8 @@ close_delete_checked() { # id
     git config --remove-section "branch.$rb" 2>/dev/null
     return 0
   fi
-  [ "$(git rev-parse -q --verify "$ref")" = "$CHECKED_LOCAL" ] || close_moved "$id" here "$removed"
+  now=$(git rev-parse -q --verify "$ref") || return 0 # gone by now: as good as deleted
+  [ "$now" = "$CHECKED_LOCAL" ] || close_moved "$id" here "$removed"
   CLOSE_KEPT=" branch_kept"
 }
 cmd_next() {

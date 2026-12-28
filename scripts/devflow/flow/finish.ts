@@ -147,6 +147,12 @@ const isTaskBranch = (name: string) =>
   // `a~1` and the like name a commit, not a branch.
   !/[\s~^:]|@\{/.test(name);
 
+/**
+ * A name that a shell takes as it is written. git allows `;`, `$(`, backticks and quotes, and the
+ * names come from the board, so a command to copy is only ever made of these.
+ */
+const isPlainBranch = (name: string) => /^[A-Za-z0-9._/-]+$/.test(name);
+
 /** Names the task branches that are still here. It removes none. */
 async function leftOvers(ctx: Ctx, r: Request): Promise<void> {
   const lines: string[] = [];
@@ -155,9 +161,10 @@ async function leftOvers(ctx: Ctx, r: Request): Promise<void> {
     if (!isTaskBranch(branch)) continue;
     const there = await gitRead(ctx, "rev-parse", "--verify", "-q", `refs/heads/${branch}`);
     if (there.code !== 0) continue;
-    lines.push(
-      `left over: ${branch} (${row.task}, ${row.status}); look at it, then: request.sh cleanup ${r.id} ${branch}`,
-    );
+    const then = isPlainBranch(branch)
+      ? `look at it, then: request.sh cleanup ${r.id} ${branch}`
+      : "its name has unusual characters, look at it by hand";
+    lines.push(`left over: ${branch} (${row.task}, ${row.status}); ${then}`);
   }
   for (const line of lines.slice(0, LEFT_OVER)) ctx.out(answer(line));
   if (lines.length > LEFT_OVER) ctx.out(`... and ${lines.length - LEFT_OVER} more left over`);
@@ -203,6 +210,11 @@ async function setDone(ctx: Ctx, r: Request, id: string): Promise<{ done?: strin
   const refused = said.line.startsWith("REFUSED ");
   if (said.code === 0 || refused) {
     if (refused) ctx.err(said.line);
+    // The refusal says to restore it, which alone does not bring this command back to it.
+    if (refused && said.line.includes("is archived in Linear")) {
+      const then = `after restoring it, set it to ${name} by hand`;
+      ctx.err(answer(`note: a later finish leaves ${id} as it is; ${then}`));
+    }
     writeDealtWith(ctx, r, id);
     return refused ? {} : { done: `; ${id} is ${name}` };
   }

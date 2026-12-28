@@ -99,6 +99,27 @@ describe("devflow.config.json", () => {
     );
   });
 
+  const MAXIMA = {
+    outputChars: 100_000,
+    outputLines: 2000,
+    listItems: 500,
+    fileBytes: 10_000_000,
+    maxWaitSec: 600,
+    fullRefreshHours: 8760,
+  };
+  const limited = (limits: object) =>
+    bent((c) => {
+      c.limits = limits;
+    });
+
+  it.each(Object.entries(MAXIMA))("accepts limits.%s of %i and refuses one more", (field, max) => {
+    const config = parseConfig(limited({ [field]: max }), temp());
+    expect(config.limits[field as keyof typeof MAXIMA]).toBe(max);
+    expect(problems(limited({ [field]: max + 1 }))).toEqual([
+      `limits.${field}: must be ${max} or less`,
+    ]);
+  });
+
   it("names every missing required part of an empty file", () => {
     expect(problems({})).toEqual(
       expect.arrayContaining([
