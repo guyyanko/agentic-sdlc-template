@@ -1,5 +1,15 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TITLE } from "../../../../scripts/devflow/flow/publish.ts";
 import { cleanup, DEMO, KEY, PR_URL, put, readyRequest, type Sandbox, sandbox } from "./helpers.ts";
@@ -459,10 +469,6 @@ describe("publish --check: each reason on its own", () => {
     ["angle brackets without a space or a bar", { "pr.md": PR("<https://example.com> a<b>\n") }],
     ["briefs that each have a row", { "tasks/T1.md": "a" }],
     [
-      "a fail that stands in a code block",
-      { "verify.md": "Verify: pass\n```\nVerify: fail\n```\n" },
-    ],
-    [
       "a comparison and a slot broken by a blank line",
       { "pr.md": PR("a < 5 and b > 3\n<a\n\nb>\n") },
     ],
@@ -551,6 +557,16 @@ describe("publish --check: a Verify older than the last merged task", () => {
     const s = await project({ tasks: "not a folder" });
     await expectNotReady(s, ["tasks/ cannot be read"]);
   });
+
+  const NEXT = (time: string) => `${time} next: build/x restarted from origin/main; old tip abc\n`;
+
+  it("refuses a verify.md from before the last next, and accepts one from after it", async () => {
+    const log = `${MERGE("2026-01-05T10:00:00Z", "T1")}${NEXT("2026-01-05T12:00:00Z")}`;
+    await expectNotReady(await dated("2026-01-05T11:00:00Z", log), [
+      "verify.md is older than the start of this milestone",
+    ]);
+    await expectReady(await dated("2026-01-05T12:00:01Z", log));
+  });
 });
 
 describe("publish --check: the gate of a large request", () => {
@@ -623,6 +639,399 @@ describe("publish --check: the gate of a large request", () => {
   });
 });
 
+describe("publish --check: a gate older than the work", () => {
+  const MERGE = (time: string, task: string) => `${time} integrate ${task} merged abc123\n`;
+  const NEXT = (time: string) => `${time} next: build/x restarted from origin/main; old tip abc\n`;
+  const M1 = [...CHECK, "--milestone", "M1"];
+  const OLD = "gate-M1-result-r1.md is older than the last merged task, WP-002-T1";
+  const START = "gate-M1-result-r1.md is older than the start of this milestone";
+
+  /** A large request with these gate files, each written at its own time. */
+  async function gates(files: Record<string, [string, string]>, log: string) {
+    const texts = Object.entries(files).map(([name, [, text]]) => [name, text]);
+    const s = await project(
+      { "verify.md": null, log, ...Object.fromEntries(texts) },
+      { size: "large" },
+    );
+    for (const [name, [time]] of Object.entries(files)) {
+      utimesSync(join(s.request(DEMO), name), new Date(time), new Date(time));
+    }
+    return s;
+  }
+  const passed = (time: string): [string, string] => [time, "Gate M1: pass\n"];
+  const one = (time: string, log: string) => gates({ "gate-M1-result-r1.md": passed(time) }, log);
+
+  it("refuses a gate from before a later merged task (probe G1)", async () => {
+    const s = await one("2026-01-05T09:00:00Z", MERGE("2026-01-06T10:00:00Z", "WP-002-T1"));
+    await expectNotReady(s, [OLD], M1);
+  });
+
+  it("refuses the gate of M1 when M2's work is merged and its gate failed (probe G2)", async () => {
+    const s = await gates(
+      {
+        "gate-M1-result-r1.md": passed("2026-01-05T11:00:00Z"),
+        "gate-M2-result-r1.md": ["2026-01-05T15:00:00Z", "Gate M2: fail\n"],
+      },
+      `${MERGE("2026-01-05T10:00:00Z", "WP-001-T1")}${NEXT("2026-01-05T12:00:00Z")}${MERGE("2026-01-05T14:00:00Z", "WP-002-T1")}`,
+    );
+    await expectNotReady(s, [OLD, START], M1);
+    await expectNotReady(s, [OLD, START], [...PUBLISH, "--milestone", "M1"]);
+  });
+
+  it("refuses the gate of M1 after next, with nothing merged since", async () => {
+    const s = await one(
+      "2026-01-05T11:00:00Z",
+      `${MERGE("2026-01-05T10:00:00Z", "WP-001-T1")}${NEXT("2026-01-05T12:00:00Z")}`,
+    );
+    await expectNotReady(s, [START], M1);
+  });
+
+  it("goes by the last next line, not the first", async () => {
+    const s = await one(
+      "2026-01-05T11:00:00Z",
+      `${NEXT("2026-01-05T09:00:00Z")}${NEXT("2026-01-05T12:00:00Z")}`,
+    );
+    await expectNotReady(s, [START], M1);
+  });
+
+  it.each(["2026-01-05T12:00:00Z", "2026-01-05T13:00:00Z"])(
+    "accepts a gate written at %s, not older than the merge and next",
+    async (time) => {
+      const log = `${NEXT("2026-01-05T11:00:00Z")}${MERGE("2026-01-05T12:00:00Z", "WP-002-T1")}`;
+      await expectReady(await one(time, log), M1);
+    },
+  );
+
+  it("does not ask an older run to be new", async () => {
+    const s = await gates(
+      {
+        "gate-M1-result-r1.md": passed("2026-01-05T09:00:00Z"),
+        "gate-M1-result-r2.md": passed("2026-01-05T13:00:00Z"),
+      },
+      MERGE("2026-01-05T12:00:00Z", "WP-002-T1"),
+    );
+    await expectReady(s, M1);
+  });
+
+  it("asks every file of the highest run to be new", async () => {
+    const s = await gates(
+      {
+        "gate-M1-result-r02.md": passed("2026-01-05T13:00:00Z"),
+        "gate-M1-result-r2.md": passed("2026-01-05T09:00:00Z"),
+      },
+      MERGE("2026-01-05T12:00:00Z", "WP-002-T1"),
+    );
+    await expectNotReady(
+      s,
+      ["gate-M1-result-r2.md is older than the last merged task, WP-002-T1"],
+      M1,
+    );
+  });
+
+  it.each([
+    ["merge", MERGE("yesterday", "WP-002-T1"), "log does not say when WP-002-T1 was merged"],
+    ["next", NEXT("yesterday"), "log does not say when this milestone started"],
+  ])("refuses when the time of the %s line cannot be read", async (_, log, reason) => {
+    await expectNotReady(await one("2026-01-06T00:00:00Z", log), [reason], M1);
+  });
+
+  it("refuses when the log cannot be read", async () => {
+    const s = await project({ "gate-M1-result-r1.md": "Gate M1: pass\n" }, { size: "large" });
+    mkdirSync(join(s.request(DEMO), "log"));
+    await expectNotReady(s, ["log cannot be read"], M1);
+  });
+});
+
+describe("publish --check: one reader for verify.md, the gate and walk.md", () => {
+  const M1 = [...CHECK, "--milestone", "M1"];
+  const FILES_OF: {
+    name: string;
+    pass: string;
+    kind: string;
+    meta: Record<string, string>;
+    args: string[];
+  }[] = [
+    { name: "verify.md", pass: "Verify: pass", kind: "Verify", meta: {}, args: CHECK },
+    {
+      name: "gate-M1-result-r1.md",
+      pass: "Gate M1: pass",
+      kind: "Gate M1",
+      meta: { size: "large" },
+      args: M1,
+    },
+    { name: "walk.md", pass: "Product walk: pass", kind: "Product walk", meta: {}, args: CHECK },
+  ];
+
+  describe.each(FILES_OF)("$name", ({ name, pass, kind, meta, args }) => {
+    const fail = `${kind}: fail`;
+    const blocked = `${kind}: blocked`;
+    const also = (line: string) => `${name} also says "${line}"`;
+    const none = `${name} has no "${pass}" line`;
+    const written = (text: string) => project({ [name]: text }, meta);
+
+    it("is ready with one plain pass (control)", async () => {
+      await expectReady(await written(`## Summary\n${pass}\n`), args);
+    });
+
+    it.each([
+      [
+        "a pass in a comment above a fail",
+        `<!--\n${pass}\n-->\n${fail}\n`,
+        `${name} says "${fail}", not "${pass}"`,
+      ],
+      ["a pass above a later fail", `${pass}\n\n## Round 2\n${fail}\n`, also(fail)],
+      ["a pass above a later blocked", `${pass}\n${blocked}\n`, also(blocked)],
+      ["a fail in a comment below a pass", `${pass}\n<!--\n${fail}\n-->\n`, also(fail)],
+      ["a blocked in a fence below a pass", `${pass}\n\`\`\`\n${blocked}\n\`\`\`\n`, also(blocked)],
+      ["a fail in an indented block below a pass", `${pass}\n\n    ${fail}\n`, also(fail)],
+      [
+        "a later fail in capitals and marks",
+        `${pass}\n> **${kind.toUpperCase()} : _FAILED_**\n`,
+        also(`> **${kind.toUpperCase()} : _FAILED_**`),
+      ],
+      ["a later fail with a bold label", `${pass}\n**${kind}**: fail\n`, also(`**${kind}**: fail`)],
+      [
+        "a fail behind a comment on its own line",
+        `${pass}\n<!-- round 2 --> ${fail}\n`,
+        also(fail),
+      ],
+      ["a pass in a fence only", `\`\`\`\n${pass}\n\`\`\`\n`, none],
+      ["a pass in a comment only", `<!--\n${pass}\n-->\n`, none],
+      ["a pass in a comment that is not closed", `<!--\n${pass}\n`, none],
+      ["a pass in an indented block only", `Example:\n\n    ${pass}\n`, none],
+    ])("refuses %s", async (_, text, reason) => {
+      await expectNotReady(await written(text), [reason], args);
+    });
+  });
+
+  it("refuses a later fail of another milestone's gate line", async () => {
+    const s = await project(
+      { "gate-M1-result-r1.md": "Gate M1: pass\nGate M2: fail\n" },
+      { size: "large" },
+    );
+    await expectNotReady(s, ['gate-M1-result-r1.md also says "Gate M2: fail"'], M1);
+  });
+
+  it("is not moved by other lines that only begin with the word gate", async () => {
+    const text = "## Gate criteria\nGate criteria: all\nGate M1: pass\nGate run: it did not fail\n";
+    const s = await project({ "gate-M1-result-r1.md": text }, { size: "large" });
+    await expectReady(s, M1);
+  });
+});
+
+describe("publish --check: the whole-request reviews", () => {
+  const said = (verdict: string) => `## Summary\n- Verdict: ${verdict}\n`;
+  const APPROVE = said("**approve**. Nothing to fix.");
+  const CHANGES = said("**request_changes**, for one fix.");
+  const reviewed = (files: Record<string, string>, meta: Record<string, string> = {}) =>
+    project(Object.fromEntries(Object.entries(files).map(([n, t]) => [`reviews/${n}`, t])), meta);
+  const SEC = "reviews/request-security-r1.md";
+
+  it.each<[string, Record<string, string>]>([
+    ["the real form of an approval", { "request-security-r1.md": APPROVE }],
+    ["a bare approval", { "request-security-r1.md": "Verdict: approve\n" }],
+    ["a bold label", { "request-security-r1.md": "- **Verdict**: approve.\n" }],
+    ["a kind with a hyphen", { "request-infra-deploy-r1.md": APPROVE }],
+    [
+      "an older request for changes below a newer approval",
+      { "request-security-r1.md": CHANGES, "request-security-r2.md": APPROVE },
+    ],
+    [
+      "r10 approving after r9 did not",
+      { "request-security-r9.md": CHANGES, "request-security-r10.md": APPROVE },
+    ],
+    ["task reviews that ask for changes", { "T1-r1.md": CHANGES }],
+    [
+      "a template comment above the verdict",
+      { "request-security-r1.md": `<!-- how -->\n${APPROVE}` },
+    ],
+  ])("accepts %s", async (_, files) => {
+    await expectReady(await reviewed(files));
+  });
+
+  const says = (line: string) => `${SEC} says "${line}", not "Verdict: approve"`;
+  const none = `${SEC} has no "Verdict: approve" line`;
+  it.each<[string, string, string]>([
+    ["request_changes", said("request_changes"), says("- Verdict: request_changes")],
+    ["blocked", said("**blocked**."), says("- Verdict: **blocked**.")],
+    ["no verdict line", "## Summary\nAll is well.\n", none],
+    [
+      "the template's own line",
+      said("**approve | request_changes**."),
+      says("- Verdict: **approve | request_changes**."),
+    ],
+    [
+      "an approval with a condition",
+      said("approve with changes"),
+      says("- Verdict: approve with changes"),
+    ],
+    ["a word that only begins with approve", said("approved?"), says("- Verdict: approved?")],
+    ["an approval that stands in a comment only", `<!--\n${APPROVE}-->\n`, none],
+    ["an approval that stands in code only", `\`\`\`\n${APPROVE}\`\`\`\n`, none],
+    [
+      "a later request_changes",
+      `${APPROVE}\nVerdict: request changes\n`,
+      `${SEC} also says "Verdict: request changes"`,
+    ],
+    [
+      "a later blocked in code",
+      `${APPROVE}\`\`\`\n**Verdict**: blocked\n\`\`\`\n`,
+      `${SEC} also says "**Verdict**: blocked"`,
+    ],
+    [
+      "a later request_changes in a comment",
+      `${APPROVE}<!-- Verdict: REQUEST_CHANGES -->\n`,
+      `${SEC} also says "Verdict: REQUEST_CHANGES -->"`,
+    ],
+  ])("refuses %s", async (_, text, reason) => {
+    await expectNotReady(await reviewed({ "request-security-r1.md": text }), [reason]);
+  });
+
+  it("asks the newest review of each kind", async () => {
+    const s = await reviewed({ "request-infra-r1.md": CHANGES, "request-security-r2.md": APPROVE });
+    await expectNotReady(s, [
+      'reviews/request-infra-r1.md says "- Verdict: **request_changes**, for one fix.", not "Verdict: approve"',
+    ]);
+  });
+
+  it.each([
+    ["r10 after r9", "request-security-r9.md", "request-security-r10.md"],
+    ["both files of one number", "request-security-r2.md", "request-security-r02.md"],
+  ])("takes %s", async (_, fine, bad) => {
+    const s = await reviewed({ [fine]: APPROVE, [bad]: said("blocked") });
+    await expectNotReady(s, [`reviews/${bad} says "- Verdict: blocked", not "Verdict: approve"`]);
+  });
+
+  it.each(["request-security.md", "request-security-r1-again.md", "Request-infra-r1.MD"])(
+    "refuses %s, a name of another form",
+    async (name) => {
+      const s = await reviewed({ [name]: APPROVE });
+      await expectNotReady(s, [`reviews/${name} is not named request-<kind>-r<k>.md`]);
+    },
+  );
+
+  it("refuses a review that cannot be read", async () => {
+    const s = await project();
+    mkdirSync(join(s.request(DEMO), SEC), { recursive: true });
+    await expectNotReady(s, [`${SEC} cannot be read`]);
+  });
+
+  it("refuses a review that is a link to a file that is not there", async () => {
+    const s = await project({ "reviews/T1-r1.md": APPROVE });
+    symlinkSync(join(s.home, "gone"), join(s.request(DEMO), SEC));
+    await expectNotReady(s, [`${SEC} cannot be read`]);
+  });
+
+  it("refuses when reviews/ cannot be read", async () => {
+    const s = await project({ reviews: "not a folder" });
+    await expectNotReady(s, ["reviews/ cannot be read"]);
+  });
+
+  it("asks a large request too", async () => {
+    const s = await project(
+      { "gate-M1-result-r1.md": "Gate M1: pass\n", [SEC]: said("blocked") },
+      { size: "large" },
+    );
+    await expectNotReady(s, [says("- Verdict: blocked")], [...CHECK, "--milestone", "M1"]);
+  });
+});
+
+describe("publish: the text that GitHub gets", () => {
+  const bodyFile = (s: Sandbox) =>
+    s
+      .requestCalls()
+      .find((c) => c[0] === "pr")
+      ?.at(-1) as string;
+
+  it.each([
+    ["a step that worked", { out: `RESULT ${DEMO} PR_OPEN ${PR_URL}\n` }, 0],
+    ["a step that failed", { out: `RESULT ${DEMO} CHECK_FAILED /x\n`, code: 1 }, 1],
+  ])("removes its copy of pr.md and the folder after %s", async (_, answer, code) => {
+    const s = await project();
+    s.answers("pr", answer);
+    expect((await s.run(PUBLISH)).code).toBe(code);
+    const file = bodyFile(s);
+    expect(file.startsWith(join(tmpdir(), "devflow-pr-"))).toBe(true);
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(dirname(file))).toBe(false);
+  });
+
+  it("hands over a copy that only this user can read, in a folder of its own", async () => {
+    const s = await project();
+    const seen = join(s.home, "seen");
+    put(s.cwd, {
+      "scripts/team/request.sh": [
+        `if [ "$1" = pr ]; then`,
+        `  { ls -ld "$(dirname "$6")"; ls -l "$6"; cat "$6"; } > '${seen}'`,
+        `  echo "RESULT $2 PR_OPEN ${PR_URL}"`,
+        "fi",
+        "",
+      ].join("\n"),
+    });
+    await s.git("commit", "-q", "-a", "-m", "chore: a request.sh that looks");
+    const run = await s.run(PUBLISH);
+    expect(run.out, run.err).toBe(`${PR_OK}\n`);
+    const [folder, file, ...text] = readFileSync(seen, "utf8").split("\n");
+    expect(folder).toMatch(/^drwx------/);
+    expect(file).toMatch(/^-rw-------/);
+    expect(text.join("\n")).toBe(PR());
+  });
+
+  it("writes no file with --check", async () => {
+    const s = await project();
+    // Nothing can be made under a temporary folder that is not there.
+    vi.stubEnv("TMPDIR", join(s.home, "nowhere"));
+    try {
+      await expectReady(s);
+      // Control: without --check a file is needed.
+      expect((await s.run(PUBLISH)).code).not.toBe(0);
+      expect(s.requestCalls().filter((c) => c[0] === "pr")).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("is the text that was checked, on create and on edit, when pr.md changes meanwhile", async () => {
+    const s = await sandbox();
+    await readyRequest(s, { issue: "" });
+    await s.git("switch", "-q", `build/${DEMO}`);
+    const pr = join(s.request(DEMO), "pr.md");
+    const bin = join(s.home, "second-gh");
+    const sent = join(s.home, "sent");
+    // Copies the body file, then does what the stub gh of the project does.
+    put(bin, {
+      gh: [
+        "#!/usr/bin/env bash",
+        'all=("$@")',
+        "while [ $# -gt 0 ]; do",
+        `  if [ "$1" = --body-file ]; then cp "$2" '${sent}'; fi`,
+        "  shift",
+        "done",
+        `PATH='${s.env.PATH}' exec gh "\${all[@]}"`,
+        "",
+      ].join("\n"),
+    });
+    chmodSync(join(bin, "gh"), 0o755);
+    const env = {
+      PATH: `${bin}:${s.env.PATH}`,
+      TEAM_ALWAYS_CHECK: "1",
+      TEAM_CHECK_CMD: `echo added-meanwhile >> '${pr}'`,
+    };
+    for (const step of ["pr create", "pr edit"]) {
+      const checked = `## Summary\nAdds a, by ${step}.\n\nRequest: ${DEMO}\n`;
+      writeFileSync(pr, checked);
+      rmSync(sent, { force: true });
+      const run = await s.run(PUBLISH, { env });
+      expect(run.out, run.err).toBe(`${PR_OK}\n`);
+      expect(s.ghCalls()).toContain(step);
+      // Control: the check did change pr.md while it ran.
+      expect(readFileSync(pr, "utf8")).toBe(`${checked}added-meanwhile\n`);
+      expect(readFileSync(sent, "utf8")).toBe(checked);
+      s.prView("OPEN");
+    }
+  });
+});
+
 describe("publish --check: no network", () => {
   it("runs no request.sh, no gh and nothing of Linear, with an origin that is not there", async () => {
     const s = await project({ issue: "ACME-14\n" }, {}, { linear: true });
@@ -648,14 +1057,13 @@ describe("publish --check: no network", () => {
 });
 
 describe("publish: what it asks of request.sh", () => {
-  it("runs overlap, then pr with the title and pr.md of the request folder", async () => {
+  it("runs overlap, then pr with the title and a file for the text", async () => {
     const s = await project();
     const run = await s.run(PUBLISH);
     expect(run).toEqual({ code: 0, out: `${PR_OK}\n`, err: "" });
-    const pr = join(s.request(DEMO), "pr.md");
     expect(s.requestCalls()).toEqual([
       ["overlap", DEMO],
-      ["pr", DEMO, "--title", TITLE_TEXT, "--body-file", pr],
+      ["pr", DEMO, "--title", TITLE_TEXT, "--body-file", expect.stringMatching(/\/pr\.md$/)],
     ]);
   });
 

@@ -1,7 +1,8 @@
 // `devflow publish`: says all that keeps a request from its pull request, and only when nothing
 // does, has request.sh open or update it. What cannot be read clearly counts as not ready. It can
 // never merge.
-import { readdirSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Command, Ctx } from "../core/context.ts";
 import {
@@ -128,60 +129,104 @@ function tasks(r: Request, reasons: string[]): void {
   }
 }
 
+/** The markdown marks that may stand before the words of a result line. */
+const LEAD = /^[\s#>*_`~+-]+/;
+
 /** The first line that begins with `start`, also when markdown marks stand before it. */
 const firstLine = (text: string, start: RegExp) =>
   text
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .find((line) => start.test(line.replace(/^[\s#>*_`~+-]+/, "")));
+    .find((line) => start.test(line.replace(LEAD, "")));
 
-function verdict(text: string, name: string, start: RegExp, pass: string, reasons: string[]) {
-  const line = firstLine(text, start);
-  if (line === pass) return;
-  const found = line === undefined ? `has no "${pass}" line` : `says "${clean(line, 60)}"`;
-  reasons.push(`${name} ${found}${line === undefined ? "" : `, not "${pass}"`}`);
-}
+/** What a reader sees: a comment or a fence that is not closed hides all that follows it. */
+const readable = (text: string) =>
+  withoutFences(text.replace(/<!--[\s\S]*?(?:-->|$)/g, ""), false)
+    .split("\n")
+    .filter((line) => !/^(?: {4}|\t)/.test(line))
+    .join("\n");
 
-const MERGED = /^(\S+) integrate (\S+) merged\b/;
+/** `start` begins the lines that count, `pass` says if one passes, `bad` finds one that must not be. */
+type Rule = { start: RegExp; pass: (line: string) => boolean; wanted: string; bad: RegExp };
 
-/** A Verify from before the last task came in says nothing about what would be published. */
-function stale(r: Request, reasons: string[]): void {
-  const log = read(r, "log", reasons);
-  if (typeof log !== "string") return;
-  const last = log
-    .split(/\r?\n/)
-    .flatMap((line) => MERGED.exec(line) ?? [])
-    .slice(-3);
-  const [, time = "", task = ""] = last;
-  if (task === "") return;
-  const merged = Date.parse(time);
-  if (Number.isNaN(merged)) {
-    reasons.push(`log does not say when ${clean(task, 20)} was merged`);
-  } else if (statSync(join(r.dir, "verify.md")).mtimeMs < merged) {
-    reasons.push(`verify.md is older than the last merged task, ${clean(task, 20)}`);
+/** The first such line that is neither code nor a comment must pass, and no line at all be bad. */
+function result(text: string, name: string, rule: Rule, reasons: string[]): void {
+  const line = firstLine(readable(text), rule.start);
+  if (line === undefined) reasons.push(`${name} has no "${rule.wanted}" line`);
+  else if (!rule.pass(line)) {
+    reasons.push(`${name} says "${clean(line, 60)}", not "${rule.wanted}"`);
+  } else {
+    // Also in a comment or in code: nothing hides a fail. The second copy, without the comments,
+    // shows a fail that stands behind one on its line.
+    const shown = text.replace(/<!--[\s\S]*?-->/g, "");
+    const bad = firstLine(`${text.replaceAll("<!--", " ")}\n${shown}`, rule.bad);
+    if (bad !== undefined) reasons.push(`${name} also says "${clean(bad, 60)}"`);
   }
 }
 
-const VERIFY = /^verify\s*:/i;
-const VERIFY_FAIL = /^verify\s*:[\s*_`~]*fail/i;
+/** A line such as "Verify: pass". `label` is what stands before the colon. */
+const passLine = (label: string, wanted: string): Rule => ({
+  start: new RegExp(`^${label}\\s*:`, "i"),
+  pass: (line) => line === wanted,
+  wanted,
+  bad: new RegExp(`^${label}[\\s*_\`~]*:[\\s*_\`~]*(?:fail|blocked)`, "i"),
+});
 
-/** The first Verify line that is neither code nor a comment must pass, and no line may fail. */
+const REVIEWED: Rule = {
+  start: /^verdict[\s*_`~]*:/i,
+  // "approve" alone: the end of the line or a full stop, then any words.
+  pass: (line) =>
+    /^verdict[\s*_`~]*:[\s*_`~]*approve[*_`~]*(?:$|\.(?![^\s*_`~]))/i.test(line.replace(LEAD, "")),
+  wanted: "Verdict: approve",
+  bad: /^verdict[\s*_`~]*:[\s*_`~]*(?:request[\s_-]*changes|blocked)/i,
+};
+
+const MERGED = /^(\S+) integrate (\S+) merged\b/;
+const NEXT = /^(\S+) next: /;
+
+/**
+ * A result from before the last task came in, or from before `request.sh next` began this
+ * milestone, says nothing about what would be published.
+ */
+function stale(r: Request, names: string[], reasons: string[]): void {
+  const log = read(r, "log", reasons);
+  if (typeof log !== "string") return;
+  const lines = log.split(/\r?\n/);
+  const last = (pattern: RegExp) =>
+    lines.map((line) => pattern.exec(line)).findLast((found) => found !== null);
+  const merged = last(MERGED);
+  const next = last(NEXT);
+  const task = clean(merged?.[2] ?? "", 20);
+  const since = [
+    {
+      found: merged,
+      older: `is older than the last merged task, ${task}`,
+      unread: `log does not say when ${task} was merged`,
+    },
+    {
+      found: next,
+      older: "is older than the start of this milestone",
+      unread: "log does not say when this milestone started",
+    },
+  ];
+  for (const { found, older, unread } of since) {
+    if (!found) continue;
+    const time = Date.parse(found[1] as string);
+    if (Number.isNaN(time)) reasons.push(unread);
+    else {
+      for (const name of names) {
+        if (statSync(join(r.dir, name)).mtimeMs < time) reasons.push(`${name} ${older}`);
+      }
+    }
+  }
+}
+
 function verify(r: Request, reasons: string[]): void {
   const text = read(r, "verify.md", reasons);
   if (text === null) reasons.push("verify.md is missing");
   if (typeof text !== "string") return;
-  // A comment or a fence that is not closed hides a pass, but never a fail.
-  const said = withoutFences(text.replace(/<!--[\s\S]*?(?:-->|$)/g, ""), false)
-    .split("\n")
-    .filter((line) => !/^(?: {4}|\t)/.test(line))
-    .join("\n");
-  const before = reasons.length;
-  verdict(said, "verify.md", VERIFY, "Verify: pass", reasons);
-  const fail = firstLine(withoutFences(text, true).replaceAll("<!--", " "), VERIFY_FAIL);
-  if (fail !== undefined && reasons.length === before) {
-    reasons.push(`verify.md also says "${clean(fail, 60)}"`);
-  }
-  stale(r, reasons);
+  result(text, "verify.md", passLine("verify", "Verify: pass"), reasons);
+  stale(r, ["verify.md"], reasons);
 }
 
 /** The result with the highest run number, as a number: r10 is after r9. */
@@ -206,22 +251,55 @@ function gate(r: Request, milestone: string, reasons: string[]): void {
     reasons.push(`${prefix}-r<k>.md is missing`);
     return;
   }
-  const highest = Math.max(...results.map((result) => result.k));
+  const highest = Math.max(...results.map((found) => found.k));
+  // Any milestone's line: a fail of another one in this file is no pass.
+  const rule = passLine("gate\\s+m[0-9]+", `Gate ${milestone}: pass`);
+  const counted: string[] = [];
   // All of them, should two names carry the same number.
   for (const { name, k } of results) {
     if (k !== highest) continue;
     const text = read(r, name, reasons);
     if (text === null) reasons.push(`${name} cannot be read`);
     else if (text !== undefined) {
-      verdict(text, name, /^gate\b/i, `Gate ${milestone}: pass`, reasons);
+      result(text, name, rule, reasons);
+      counted.push(name);
     }
   }
+  stale(r, counted, reasons);
 }
 
 function walk(r: Request, reasons: string[]): void {
   const text = read(r, "walk.md", reasons);
   if (typeof text === "string") {
-    verdict(text, "walk.md", /^product walk\s*:/i, "Product walk: pass", reasons);
+    result(text, "walk.md", passLine("product walk", "Product walk: pass"), reasons);
+  }
+}
+
+const REVIEW = /^request-([a-z][a-z0-9-]*)-r([0-9]+)\.md$/;
+
+/** The newest whole-request review of each kind must approve. Task reviews are not looked at. */
+function reviews(r: Request, reasons: string[]): void {
+  let names: string[];
+  try {
+    names = readdirSync(join(r.dir, "reviews"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") reasons.push("reviews/ cannot be read");
+    return;
+  }
+  const found: { name: string; kind: string; k: number }[] = [];
+  for (const name of names.sort()) {
+    if (!/^request-.*\.md$/i.test(name)) continue;
+    const [, kind, k] = REVIEW.exec(name) ?? [];
+    if (kind === undefined) {
+      reasons.push(`reviews/${clean(name, 60)} is not named request-<kind>-r<k>.md`);
+    } else found.push({ name: `reviews/${name}`, kind, k: Number(k) });
+  }
+  for (const { name, kind, k } of found) {
+    // All of the highest number, should two names carry it.
+    if (found.some((other) => other.kind === kind && other.k > k)) continue;
+    const text = read(r, name, reasons);
+    if (text === null) reasons.push(`${name} cannot be read`);
+    else if (text !== undefined) result(text, name, REVIEWED, reasons);
   }
 }
 
@@ -258,12 +336,13 @@ const templateSlot = (text: string) =>
     .map((found) => found[0])
     .find((slot) => /[ |\n]/.test(slot) && !/\n[ \t]*\n/.test(slot));
 
-function body(r: Request, reasons: string[]): void {
+/** Returns the text that was checked: it, and not the file, is what GitHub gets. */
+function body(r: Request, reasons: string[]): string {
   const text = read(r, "pr.md", reasons);
-  if (text === undefined) return;
+  if (text === undefined) return "";
   if (text === null) {
     reasons.push("pr.md is missing");
-    return;
+    return "";
   }
   const last = text
     .split(/\r?\n/)
@@ -271,7 +350,7 @@ function body(r: Request, reasons: string[]): void {
     .findLast((line) => line !== "");
   if (last === undefined) {
     reasons.push("pr.md is empty");
-    return;
+    return text;
   }
   if (last !== `Request: ${r.id}`) reasons.push(`the last line of pr.md is not "Request: ${r.id}"`);
   // Also inside code: the whole file goes to GitHub. Only the shape, so no key file is opened.
@@ -280,10 +359,11 @@ function body(r: Request, reasons: string[]): void {
   const slot = templateSlot(plain);
   if (slot !== undefined) reasons.push(`pr.md still holds template text: ${clean(slot, 60)}`);
   if (plain.includes("<!--")) reasons.push("pr.md still holds an HTML comment");
+  return text;
 }
 
-/** Everything that is missing, from local files and git only. */
-async function missing(ctx: Ctx, r: Request, milestone: string | undefined): Promise<string[]> {
+/** Everything that is missing, from local files and git only, and the text of pr.md. */
+async function missing(ctx: Ctx, r: Request, milestone: string | undefined) {
   const reasons: string[] = [];
   const branch = (await gitRead(ctx, "symbolic-ref", "-q", "HEAD")).out.trim();
   if (branch !== `refs/heads/build/${r.id}`) reasons.push(`build/${r.id} is not checked out`);
@@ -300,8 +380,9 @@ async function missing(ctx: Ctx, r: Request, milestone: string | undefined): Pro
     verify(r, reasons);
   }
   walk(r, reasons);
-  body(r, reasons);
-  return reasons;
+  reviews(r, reasons);
+  const text = body(r, reasons);
+  return { reasons, text };
 }
 
 function noteWaiting(ctx: Ctx, r: Request): void {
@@ -340,8 +421,23 @@ async function noteShared(ctx: Ctx, id: string): Promise<void> {
   }
 }
 
-async function open(ctx: Ctx, r: Request, title: string): Promise<string> {
-  const result = await step(ctx, "pr", r.id, "--title", title, "--body-file", join(r.dir, "pr.md"));
+/**
+ * request.sh checks for minutes before gh reads the file, so it gets a copy of the checked text,
+ * in a new folder that only this user can enter.
+ */
+async function pullRequest(ctx: Ctx, id: string, title: string, text: string) {
+  const dir = mkdtempSync(join(tmpdir(), "devflow-pr-"));
+  try {
+    const file = join(dir, "pr.md");
+    writeFileSync(file, text, { mode: 0o600, flag: "wx" });
+    return await step(ctx, "pr", id, "--title", title, "--body-file", file);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function open(ctx: Ctx, r: Request, title: string, text: string): Promise<string> {
+  const result = await pullRequest(ctx, r.id, title, text);
   if (!result.ok) {
     if (result.word === "NO_REMOTE") {
       throw new Failure(
@@ -396,13 +492,13 @@ export const command: Command = {
     if ((r.size === "small" || r.size === "medium") && asked.milestone !== undefined) {
       throw new UsageError("--milestone is for a large request");
     }
-    const reasons = await missing(ctx, r, asked.milestone);
+    const { reasons, text } = await missing(ctx, r, asked.milestone);
     const [first] = reasons;
     if (first !== undefined) throw new Refusal(`${r.id} is not ready: ${first}`, reasons);
     noteWaiting(ctx, r);
     if (asked.title === undefined) return ok(ctx, r.id, "is ready to publish");
     await noteShared(ctx, r.id);
-    const url = await open(ctx, r, asked.title);
+    const url = await open(ctx, r, asked.title, text);
     const moved = r.issue === null ? "" : await review(ctx, r.issue, url);
     ok(ctx, r.id, `pull request ${url}${moved}`);
   },
