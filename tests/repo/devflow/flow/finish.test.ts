@@ -1,0 +1,518 @@
+// `devflow finish`: `request.sh close` or `next`, the follow-ups, Linear and the leftovers. Against
+// the real request.sh or a stub of it, a stub gh and the fake Linear.
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createState } from "../../../../scripts/devflow/core/state.ts";
+import { uid } from "../fake/index.ts";
+import {
+  cleanup,
+  DEMO,
+  KEY,
+  type ProjectOptions,
+  put,
+  readyRequest,
+  type Sandbox,
+  sandbox,
+} from "./helpers.ts";
+
+vi.setConfig({ testTimeout: 180_000 });
+afterEach(cleanup);
+
+const BRANCH = `build/${DEMO}`;
+const FINISH = ["finish", DEMO];
+const MOVED = `- [web] a made-up follow-up (from ${DEMO})\n`;
+const UNCHANGED = "note: ACME-14 is unchanged in Linear";
+const lines = (text: string) => text.split("\n").slice(0, -1);
+const last = (text: string) => lines(text).at(-1) ?? "";
+const backlog = (s: Sandbox) => join(s.cwd, ".build/backlog.md");
+const backlogText = (s: Sandbox) =>
+  existsSync(backlog(s)) ? readFileSync(backlog(s), "utf8") : null;
+const meta = (s: Sandbox) => readFileSync(join(s.request(DEMO), "meta"), "utf8");
+
+const issue = (s: Sandbox) =>
+  s.world.issues.find((i) => i.number === 14) as NonNullable<Sandbox["world"]["issues"][number]>;
+const stateName = (s: Sandbox) => s.world.states.find((x) => x.id === issue(s).stateId)?.name;
+const setState = (s: Sandbox, name: string) => {
+  issue(s).stateId = s.world.states.find((x) => x.name === name)?.id as string;
+};
+
+/** The request of the real request.sh, on its branch, its pull request merged. */
+async function merged(o: ProjectOptions & { linear?: boolean } = {}): Promise<Sandbox> {
+  const s = await sandbox(o);
+  await readyRequest(s);
+  await s.git("switch", "-q", BRANCH);
+  s.prView("MERGED", await s.git("rev-parse", "HEAD"));
+  if (o.linear) {
+    setState(s, "In Review");
+    issue(s).assigneeId = uid(2, 1);
+  }
+  return s;
+}
+
+/** A stub request.sh that closes, and a request folder written by hand. */
+async function stubbed(
+  files: Record<string, string> = {},
+  o: { linear?: boolean } = {},
+): Promise<Sandbox> {
+  const s = await sandbox({ ...o, stubRequest: true });
+  s.writeRequest(DEMO, {}, files);
+  s.answers("close", { out: `RESULT ${DEMO} CLOSED\n` });
+  s.answers("next", { out: `OLD_TIP=abc123\nRESULT ${DEMO} NEXT_READY\n` });
+  if (o.linear) setState(s, "In Review");
+  return s;
+}
+
+describe("finish with the real request.sh", () => {
+  it("closes, moves the follow-ups and names the leftovers, without Linear; twice is OK", async () => {
+    const s = await merged();
+    await s.git("branch", "task-a");
+    const followUps = readFileSync(join(s.request(DEMO), "follow-ups.md"), "utf8");
+    const run = await s.run(FINISH);
+    expect(run.code, run.out + run.err).toBe(0);
+    expect(lines(run.out)).toEqual([
+      expect.stringMatching(/^CODEGRAPH_CALLS=7 since=/),
+      `left over: task-a (T1, merged); look at it, then: request.sh cleanup ${DEMO} task-a`,
+      `OK ${DEMO} closed; 1 follow-up moved to the backlog`,
+    ]);
+    // Without settings the issue of the folder cannot be set.
+    expect(lines(run.err)).toEqual([UNCHANGED]);
+    expect(backlogText(s)).toBe(MOVED);
+    expect(readFileSync(join(s.request(DEMO), "follow-ups.md"), "utf8")).toBe(followUps);
+    expect(meta(s)).toContain("status=done\n");
+    expect(await s.git("branch", "--list", BRANCH)).toBe("");
+    expect(await s.git("branch", "--list", "task-a")).toContain("task-a");
+
+    const again = await s.run(FINISH);
+    expect(again.code, again.out + again.err).toBe(0);
+    expect(last(again.out)).toBe(`OK ${DEMO} closed; 0 follow-ups moved to the backlog`);
+    expect(backlogText(s)).toBe(MOVED);
+  });
+
+  it("sets the issue to Done, never shows the key, and is OK when run again", async () => {
+    const s = await merged({ linear: true });
+    const run = await s.run(FINISH);
+    expect(run.code, run.out + run.err).toBe(0);
+    expect(last(run.out)).toBe(
+      `OK ${DEMO} closed; 1 follow-up moved to the backlog; ACME-14 is Done`,
+    );
+    expect(stateName(s)).toBe("Done");
+    const again = await s.run(FINISH);
+    expect(last(again.out)).toBe(
+      `OK ${DEMO} closed; 0 follow-ups moved to the backlog; ACME-14 is Done`,
+    );
+    expect(run.out + run.err + again.out + again.err + backlogText(s)).not.toContain(KEY);
+    expect(backlogText(s)).toBe(MOVED);
+  });
+
+  it.each([
+    ["merged yet", "OPEN", `REFUSED the pull request of ${DEMO} is not merged yet`],
+    ["readable", "", "FAILED GH_FAILED"],
+  ])("changes nothing when the pull request is not %s", async (_, state, line) => {
+    const s = await merged({ linear: true });
+    s.prView(state);
+    const run = await s.run(FINISH);
+    expect([run.code, last(run.out)]).toEqual([1, line]);
+    expect(backlogText(s)).toBeNull();
+    expect(s.fake?.requests).toEqual([]);
+    expect(await s.git("symbolic-ref", "--short", "HEAD")).toBe(BRANCH);
+  });
+
+  it("passes on what close refuses and moves nothing", async () => {
+    const s = await merged({ linear: true });
+    put(s.cwd, { "new.txt": "x\n" });
+    const run = await s.run(FINISH);
+    expect([run.code, last(run.out)]).toEqual([1, "REFUSED dirty"]);
+    expect(backlogText(s)).toBeNull();
+    expect(s.fake?.requests).toEqual([]);
+  });
+
+  it.each([
+    ["every request", undefined],
+    ["only the change", "WriteIssueUpdate"],
+  ])(
+    "says what is done when Linear fails for %s, and works when run again",
+    async (_, operation) => {
+      const s = await merged({ linear: true });
+      // Once: the next run finds Linear answering again.
+      s.fake?.fail({ kind: "forbidden", times: 1, ...(operation ? { operation } : {}) });
+      const run = await s.run(FINISH);
+      expect(run.code).toBe(1);
+      expect(last(run.out)).toMatch(
+        new RegExp(
+          `^FAILED ${DEMO} is closed, but ACME-14 was not set to Done; run the same command again \\(`,
+        ),
+      );
+      expect(backlogText(s)).toBe(MOVED);
+      expect(meta(s)).toContain("status=done\n");
+      expect(stateName(s)).toBe("In Review");
+
+      const fresh = await s.run(FINISH);
+      expect(fresh.code, fresh.out + fresh.err).toBe(0);
+      expect(stateName(s)).toBe("Done");
+      expect(backlogText(s)).toBe(MOVED);
+    },
+  );
+
+  it("changes nothing in Linear for --abandon", async () => {
+    const s = await merged({ linear: true });
+    const run = await s.run([...FINISH, "--abandon"]);
+    expect(run.code, run.out + run.err).toBe(0);
+    expect(last(run.out)).toBe(`OK ${DEMO} closed; 1 follow-up moved to the backlog`);
+    expect(run.err).toContain(`${UNCHANGED}\n`);
+    expect(s.fake?.requests).toEqual([]);
+    expect(meta(s)).toContain("status=cancelled\n");
+  });
+
+  it("changes nothing in Linear for --no-pr", async () => {
+    const s = await merged({ linear: true });
+    s.prView("OPEN");
+    const run = await s.run([...FINISH, "--no-pr"]);
+    expect(run.code, run.out + run.err).toBe(0);
+    expect(run.err).toContain(`${UNCHANGED}\n`);
+    expect(s.fake?.requests).toEqual([]);
+    expect(backlogText(s)).toBe(MOVED);
+    expect(meta(s)).toContain("status=done\n");
+  });
+
+  it("leaves the follow-ups for --handover, and is OK when run again", async () => {
+    const s = await merged({ linear: true });
+    expect((await s.team("push", DEMO)).code).toBe(0);
+    const run = await s.run([...FINISH, "--handover"]);
+    expect(run.code, run.out + run.err).toBe(0);
+    expect(last(run.out)).toBe(
+      `OK ${DEMO} closed and handed over; its follow-ups stay in its folder`,
+    );
+    expect(run.err).toContain(`${UNCHANGED}\n`);
+    expect(backlogText(s)).toBeNull();
+    expect(s.fake?.requests).toEqual([]);
+    expect(meta(s)).toContain("status=handed_over\n");
+
+    const again = await s.run([...FINISH, "--handover"]);
+    expect([again.code, again.out]).toEqual([
+      0,
+      `OK ${DEMO} was handed over already; nothing was done\n`,
+    ]);
+  });
+
+  it("prepares the next milestone with next, prints OLD_TIP and leaves Linear alone", async () => {
+    const s = await merged({ linear: true });
+    const tip = await s.git("rev-parse", "HEAD");
+    const run = await s.run([...FINISH, "--milestone"]);
+    expect(run.code, run.out + run.err).toBe(0);
+    expect(lines(run.out)).toEqual([
+      `OLD_TIP=${tip}`,
+      `OK ${DEMO} ready for the next milestone; 1 follow-up moved to the backlog`,
+    ]);
+    expect(run.err).toContain(`${UNCHANGED}\n`);
+    expect(s.fake?.requests).toEqual([]);
+    expect(await s.git("symbolic-ref", "--short", "HEAD")).toBe(BRANCH);
+    expect(meta(s)).toContain("status=running\n");
+  });
+});
+
+describe("finish around a stub request.sh", () => {
+  it.each([
+    [[], ["close", DEMO]],
+    [["--abandon"], ["close", DEMO, "--abandon"]],
+    [["--no-pr"], ["close", DEMO, "--no-pr"]],
+    [["--handover"], ["close", DEMO, "--handover"]],
+    [["--milestone"], ["next", DEMO]],
+  ])("runs for %j the request.sh command %j", async (flags, call) => {
+    const s = await stubbed();
+    expect((await s.run([...FINISH, ...flags])).code).toBe(0);
+    expect(s.requestCalls()).toEqual([call]);
+  });
+
+  it.each([
+    ["no id", ["finish"]],
+    ["a bad id", ["finish", "../other"]],
+    ["two ids", [...FINISH, DEMO]],
+    ["two endings", [...FINISH, "--abandon", "--no-pr"]],
+    ["one ending twice", [...FINISH, "--milestone", "--milestone"]],
+    ["an unknown option", [...FINISH, "--force"]],
+  ])("is a usage error for %s", async (_, args) => {
+    const s = await stubbed();
+    const run = await s.run(args);
+    expect(run.code, run.out + run.err).toBe(2);
+    expect(s.requestCalls()).toEqual([]);
+  });
+
+  it("refuses a request that is not here", async () => {
+    const s = await stubbed();
+    const run = await s.run(["finish", "20260101-other"]);
+    expect([run.code, last(run.out)]).toEqual([
+      1,
+      "REFUSED no request 20260101-other in this checkout",
+    ]);
+    expect(s.requestCalls()).toEqual([]);
+  });
+
+  it.each([
+    ["close", [], "REFUSED pr_not_merged", `REFUSED the pull request of ${DEMO} is not merged yet`],
+    [
+      "next",
+      ["--milestone"],
+      "REFUSED pr_not_merged",
+      `REFUSED the pull request of ${DEMO} is not merged yet`,
+    ],
+    ["next", ["--milestone"], "REFUSED head_mismatch", "REFUSED head_mismatch"],
+    ["close", [], "FAILED update_main", "FAILED FAILED update_main"],
+  ])("passes on from %s %j: %s", async (name, flags, result, line) => {
+    const s = await stubbed({ "follow-ups.md": "- one\n", issue: "ACME-14\n" }, { linear: true });
+    const [word, rest] = result.split(" ");
+    s.answers(name, { out: `OLD_TIP=abc\nRESULT ${DEMO} ${word} ${rest}\n`, code: 1 });
+    const run = await s.run([...FINISH, ...flags]);
+    expect(run.code).toBe(1);
+    expect(last(run.out)).toBe(line);
+    expect(lines(run.out)).toHaveLength(1);
+    expect(backlogText(s)).toBeNull();
+    expect(s.fake?.requests).toEqual([]);
+  });
+
+  it("prints the CODEGRAPH_CALLS and OLD_TIP lines and the notes, and no other line", async () => {
+    const s = await stubbed();
+    s.answers("close", {
+      out: `deleted origin's ${BRANCH}\nCODEGRAPH_CALLS=3 since=2026-01-05T00:00:00Z\nOLD_TIP=abc\nRESULT ${DEMO} CLOSED branch_kept\n`,
+      err: "To origin\nNote: could not delete it.\n",
+    });
+    const run = await s.run(FINISH);
+    expect(lines(run.out)).toEqual([
+      "CODEGRAPH_CALLS=3 since=2026-01-05T00:00:00Z",
+      "OLD_TIP=abc",
+      `OK ${DEMO} closed; 0 follow-ups moved to the backlog`,
+    ]);
+    expect(lines(run.err)).toEqual([
+      "Note: could not delete it.",
+      `note: ${BRANCH} is checked out in another worktree and was kept`,
+    ]);
+    expect(backlogText(s)).toBeNull();
+  });
+
+  it("joins a wrapped line without indentation, and no heading, table, list or later text", async () => {
+    const after = [
+      "## Head",
+      "| a | b |",
+      "* star",
+      "+ plus",
+      "1. number",
+      "> quote",
+      "```",
+      "---",
+    ];
+    const s = await stubbed({
+      "follow-ups.md": [
+        "- one long",
+        "wrapped rest",
+        "#12 is its number",
+        ...after.flatMap((line, i) => [`- item ${i}`, line]),
+        "- last",
+        "",
+        "after an empty line",
+        "- next",
+        "wraps too",
+      ].join("\n"),
+    });
+    expect((await s.run(FINISH)).code).toBe(0);
+    expect(lines(backlogText(s) ?? "")).toEqual(
+      [
+        "one long wrapped rest #12 is its number",
+        ...after.map((_, i) => `item ${i}`),
+        "last",
+        "next wraps too",
+      ].map((item) => `- ${item} (from ${DEMO})`),
+    );
+  });
+
+  it("waits for a run that is writing the backlog, and then adds nothing twice", async () => {
+    const s = await stubbed({ "follow-ups.md": "- one\n" });
+    const line = `- one (from ${DEMO})\n`;
+    let done = false;
+    let run: ReturnType<Sandbox["run"]> | undefined;
+    await createState(join(s.cwd, ".build/locks")).lock("backlog", async () => {
+      run = s.run(FINISH).finally(() => {
+        done = true;
+      });
+      // The follow-ups come right after request.sh, so this is well past them.
+      await vi.waitFor(() => expect(s.requestCalls()).toHaveLength(1), { timeout: 60_000 });
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      expect([done, backlogText(s)]).toEqual([false, null]);
+      writeFileSync(backlog(s), line);
+    });
+    expect(last((await run)?.out ?? "")).toBe(
+      `OK ${DEMO} closed; 0 follow-ups moved to the backlog`,
+    );
+    expect(backlogText(s)).toBe(line);
+  });
+
+  it.each([
+    ["a process that is gone", () => "999999999 left", null],
+    // The number of a stopped run can be in use again.
+    ["a live process, long ago", () => `${process.pid} left`, new Date("2020-01-01T00:00:00.000Z")],
+  ])("is not held up by a lock left by %s", async (_, content, at) => {
+    const s = await stubbed({ "follow-ups.md": "- one\n" });
+    const lock = join(s.cwd, ".build/locks/backlog.lock");
+    put(s.cwd, { ".build/locks/backlog.lock": content() });
+    if (at) utimesSync(lock, at, at);
+    const run = await s.run(FINISH);
+    expect(last(run.out)).toBe(`OK ${DEMO} closed; 1 follow-up moved to the backlog`);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it("joins continued lines, adds each once and keeps the backlog's bytes", async () => {
+    const s = await stubbed({
+      "follow-ups.md": [
+        "## Summary",
+        "Some words that are no item.",
+        "- first thing",
+        "  goes on here",
+        "",
+        "  and after a blank line",
+        "  - a part of it",
+        "- second thing",
+        "",
+        "not a part of the second",
+        "  nor is this",
+        "- second thing",
+        `- third (from ${DEMO})`,
+        "- there already\r",
+        "",
+      ].join("\n"),
+    });
+    const before = Buffer.concat([
+      Buffer.from(`- old line\r\n- there already (from ${DEMO})\r\nbytes `),
+      Buffer.from([0xff, 0xfe]),
+    ]);
+    writeFileSync(backlog(s), before);
+    const run = await s.run(FINISH);
+    expect(last(run.out)).toBe(`OK ${DEMO} closed; 3 follow-ups moved to the backlog`);
+    const after = readFileSync(backlog(s));
+    expect(after.subarray(0, before.length).equals(before)).toBe(true);
+    expect(after.subarray(before.length).toString()).toBe(
+      [
+        "",
+        `- first thing goes on here and after a blank line - a part of it (from ${DEMO})`,
+        `- second thing (from ${DEMO})`,
+        `- third (from ${DEMO})`,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("works without follow-ups and without a backlog", async () => {
+    const s = await stubbed();
+    const run = await s.run(FINISH);
+    expect([run.code, run.err]).toEqual([0, ""]);
+    expect(backlogText(s)).toBeNull();
+  });
+
+  it.each([
+    [
+      [],
+      `FAILED ${DEMO} is closed, but the follow-ups were not moved to the backlog; run the same command again (`,
+    ],
+    [
+      ["--milestone"],
+      `FAILED ${DEMO} is ready for the next milestone, but the follow-ups were not moved to the backlog; finish moves them at the end (`,
+    ],
+  ])("says the follow-ups were not moved when the backlog fails, with %j", async (flags, start) => {
+    const s = await stubbed({ "follow-ups.md": "- one\n" });
+    mkdirSync(backlog(s), { recursive: true });
+    const run = await s.run([...FINISH, ...flags]);
+    expect(run.code).toBe(1);
+    expect(last(run.out).slice(0, start.length)).toBe(start);
+  });
+
+  it("still sets the issue when the backlog fails, and names both when Linear fails too", async () => {
+    const s = await stubbed({ "follow-ups.md": "- one\n", issue: "ACME-14\n" }, { linear: true });
+    mkdirSync(backlog(s), { recursive: true });
+    expect((await s.run(FINISH)).code).toBe(1);
+    expect(stateName(s)).toBe("Done");
+
+    setState(s, "In Review");
+    s.fake?.fail({ kind: "forbidden", times: 1000 });
+    const run = await s.run(FINISH);
+    expect(last(run.out)).toContain("the follow-ups were not moved");
+    expect(run.err).toContain("ACME-14 was not set to Done; run the same command again");
+  });
+
+  it.each(["In Progress", "In Review"])("sets an issue that is %s to Done", async (from) => {
+    const s = await stubbed({ issue: "ACME-14\n" }, { linear: true });
+    setState(s, from);
+    const run = await s.run(FINISH);
+    expect(last(run.out)).toBe(
+      `OK ${DEMO} closed; 0 follow-ups moved to the backlog; ACME-14 is Done`,
+    );
+    expect(stateName(s)).toBe("Done");
+  });
+
+  it("leaves an issue that someone moved, notes why and answers OK", async () => {
+    const s = await stubbed({ issue: "ACME-14\n" }, { linear: true });
+    setState(s, "Todo");
+    const run = await s.run(FINISH);
+    expect([run.code, last(run.out)]).toEqual([
+      0,
+      `OK ${DEMO} closed; 0 follow-ups moved to the backlog`,
+    ]);
+    expect(run.err).toContain(
+      "REFUSED ACME-14 is Todo, not In Review or In Progress; nothing was changed\n",
+    );
+    expect(stateName(s)).toBe("Todo");
+  });
+
+  it("asks Linear nothing for a request without an issue", async () => {
+    const s = await stubbed({}, { linear: true });
+    const run = await s.run(FINISH);
+    expect([run.code, run.err]).toEqual([0, ""]);
+    expect(s.fake?.requests).toEqual([]);
+  });
+
+  it("names only task branches that are still here, and removes none", async () => {
+    const row = (task: string, status: string, branch: string) =>
+      `| ${task} | a title | G1 | ${status} | 1 | ${branch} |`;
+    const s = await stubbed({
+      "board.md": [
+        "| Task | Title | Group | Status | Rounds | Branch |",
+        "|---|---|---|---|---|---|",
+        row("T1", "merged", "task-a"),
+        row("T2", "failed", "`task-b`"),
+        row("T3", "todo", "-"),
+        row("T4", "merged", "main"),
+        row("T5", "merged", BRANCH),
+        row("T6", "merged", "gone"),
+        row("T7", "merged", "task-a~0"),
+        row("T8", "merged", "a-tag"),
+        row("T9", "merged", "--all"),
+      ].join("\n"),
+    });
+    for (const name of ["task-a", "task-b", BRANCH]) await s.git("branch", name);
+    await s.git("tag", "a-tag");
+    // `git branch` refuses such a name; a ref can still be written.
+    await s.git("update-ref", "refs/heads/--all", "HEAD");
+    const run = await s.run(FINISH);
+    expect(lines(run.out).slice(0, -1)).toEqual([
+      `left over: task-a (T1, merged); look at it, then: request.sh cleanup ${DEMO} task-a`,
+      `left over: task-b (T2, failed); look at it, then: request.sh cleanup ${DEMO} task-b`,
+    ]);
+    expect(await s.git("branch", "--list", "task-*")).toMatch(/task-a[\s\S]*task-b/);
+  });
+
+  it("lists at most 20 leftovers and says how many more there are", async () => {
+    const names = Array.from({ length: 23 }, (_, i) => `task-${i + 10}`);
+    const s = await stubbed({
+      "board.md": `| Task | Status | Branch |\n|---|---|---|\n${names.map((n) => `| T1 | merged | ${n} |`).join("\n")}\n`,
+    });
+    for (const name of names) await s.git("branch", name);
+    const out = lines((await s.run(FINISH)).out);
+    expect(out).toHaveLength(22);
+    expect(out[20]).toBe("... and 3 more left over");
+  });
+
+  it("still answers OK when the board cannot be read", async () => {
+    const s = await stubbed();
+    mkdirSync(join(s.request(DEMO), "board.md"));
+    const run = await s.run(FINISH);
+    expect(run.code).toBe(0);
+    expect(run.err).toMatch(/^note: left over branches were not looked for: /);
+  });
+});
