@@ -47,7 +47,7 @@ describe("devflow.sh", () => {
     expect(launch(["--help"], oldNode(v)).stdout).toBe(`${v}\n`);
   });
 
-  it("has a VERSION file holding 0.2.0", () => {
-    expect(readFileSync(join(DEVFLOW, "VERSION"), "utf8")).toBe("0.2.0\n");
+  it("has a VERSION file holding 0.3.0", () => {
+    expect(readFileSync(join(DEVFLOW, "VERSION"), "utf8")).toBe("0.3.0\n");
   });
 });

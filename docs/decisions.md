@@ -80,3 +80,31 @@ How to add one: `docs/process/protocol.md` section 14. Ids are `D-1`, `D-2`, ...
 - **Decision:** `claim` refuses an issue that one of your accounts already holds and that is already started. `claim --again` is for the agent that holds it and goes on with its own work. Claims on one computer wait for each other, so of two agents that claim a free issue without `--again`, exactly one gets `OK`. **What remains possible:** two computers (or two different state folders) that use the same key and claim within the same moment can both get `OK`, because Linear offers no "only if unchanged" and shows both as the same user. Give each computer its own Linear account if that matters. `set assignee=me` is not a claim and gives no such protection.
 - **Why not:** Settle it inside Linear with a comment that carries a token, where the oldest comment wins: it would work across computers, but leaves a comment on every issue at every claim, for a case that one person on one computer does not have. It can be added later.
 - **Applies to:** `scripts/devflow/linear/commands/claim.ts`.
+
+## D-12 · devflow gets `prompt` and `read`; `summary` and `guide` become one command — ACCEPTED
+- **Date / by:** 2026-12-28 · lead planner
+- **Context:** Three commands were named: `prompt`, `summary` and `guide`. The last two do the same thing: print one section of a file. What differs is only the file: one that an agent wrote, or a document of the project.
+- **Decision:** Build `prompt` and `read`. `devflow read <id>/T3` prints the Summary of the newest review or report; `devflow read protocol 9` prints one section of a document. Text written by agents is marked as data, capped and free of keys; a document of the project is printed whole or not at all, because half an instruction is worse than none.
+- **Why not:** Three commands (two would be the same code under two names). No reading command (opening a file costs the whole file, on average 7 to 8 KB for a review whose Summary is under 1 KB, and finding the lines first takes two steps, which agents skip).
+- **Applies to:** `scripts/devflow/flow/`, `docs/process/`, `.claude/skills/build/`.
+
+## D-13 · `prompts.md` stays the one source of the prompts, and `safety.md` the one source of the safety rules — ACCEPTED
+- **Date / by:** 2026-12-28 · lead planner
+- **Context:** The coordinator reads 20 KB of prompt texts and retypes a prompt for every agent. The planner copies the safety rules into every brief. A copy can lose a paragraph or be out of date.
+- **Decision:** `devflow prompt` reads the project's `prompts.md`, in which each prompt has a name and marked slots, and pastes the safety block from `safety.md` at that moment. A project can change the texts; a prompt that lost its safety, notes or return part is refused. A brief no longer copies the safety block; it holds only what is special for its task. If `devflow` cannot run, the same file is filled in by hand.
+- **Why not:** Texts inside the tool (a second copy beside the documents, and a project could not change them). One file per prompt (some 25 files that share most of their text).
+- **Applies to:** `.claude/skills/build/prompts.md`, `docs/process/safety.md`, `docs/process/templates/task-brief.md`, `.claude/agents/lead-planner.md`, `scripts/devflow/flow/`.
+
+## D-14 · Every request says in `notes.md` what all its agents must know, or `none` — ACCEPTED
+- **Date / by:** 2026-12-28 · lead planner
+- **Context:** The last two requests needed extra warnings in every prompt: a real key lies on this computer, and the repository is public. The coordinator typed them again for every agent. One forgotten time is enough.
+- **Decision:** The request folder has a `notes.md`, written by the coordinator, with a part for all agents and optional parts for a role or a task. `devflow prompt` pastes what fits and makes no prompt while the part for all is empty. "Nothing to add" is written as `none`.
+- **Why not:** An optional file (forgetting it would look the same as having nothing to say). A setting in the project (warnings differ by request and may not belong in a public file).
+- **Applies to:** `scripts/devflow/flow/`, `docs/process/board.md`, `.claude/skills/build/`.
+
+## D-15 · A pull request opens only for the commit that Verify looked at — ACCEPTED
+- **Date / by:** 2026-12-28 · lead planner
+- **Context:** `publish` compares times and the coordinator's own table. A commit made after Verify, or a task marked merged that never was, still counts as ready. A security request can be published without a security review.
+- **Decision:** `verify.md` and gate results name the commit they checked. `publish` refuses when the branch has anything newer than that, except clean merges of `main`, which `request.sh` makes and checks itself; it says so in a note. A task marked merged must have its commit on the branch. A request of kind security or infra-deploy needs a whole-request review, and any such review must be newer than the last merged task.
+- **Why not:** Verify again after each merge of `main` (publishing merges `main` itself, so it could never finish when `main` moves often). Keep comparing times (a file that is saved again looks new).
+- **Applies to:** `scripts/devflow/flow/publish.ts`, `docs/process/protocol.md`, `.claude/agents/gate-checker.md`, `.claude/skills/build/prompts.md`.

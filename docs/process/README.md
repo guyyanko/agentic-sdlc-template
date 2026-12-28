@@ -4,11 +4,9 @@ This is the way of working: you say what you want, a team of agents plans it, bu
 
 ## What `/build` does
 
-You type `/build` and say what you want, in plain words; the flow is below ("The flow in 8 steps"). Before anything is built, `/build define the product` has the product manager write the whole product down (the "Product definition" steps in `.claude/skills/build/sizes.md`).
+You type `/build` and say what you want, in plain words (the flow is below). Before anything is built, `/build define the product` has the whole product written down.
 
-**Who runs it.** The main Claude session, the coordinator, is the only one that hands out work ([protocol.md](protocol.md) section 1).
-
-**Where it is written.** The big picture and the detail are local files; what is final is in Git ([board.md](board.md) has the full table). Only the coordinator edits the big-picture files. More than one person building at once: [several-builders.md](several-builders.md).
+The main Claude session, the coordinator, is the only one that hands out work. The big picture and the detail are local files; what is final is in Git ([board.md](board.md)). More than one person building at once: [several-builders.md](several-builders.md).
 
 ## Sizes and triage
 
@@ -28,7 +26,7 @@ Triage rules:
 
 ## Kinds and specialists
 
-A specialist is a short add-on prompt (in `specialists/`) that the coordinator appends to a reviewer or planner prompt.
+A specialist is a short add-on (in `specialists/`) that `devflow prompt` puts into a planner, reviewer or developer prompt (`request-review` takes `--specialist`).
 
 | Kind | What changes | Specialist |
 |---|---|---|
@@ -60,7 +58,7 @@ What each does: its file in `.claude/agents/`.
 
 **Plan review: egm (Elephant-Goldfish), person-run.** Only a person starts `/egm:egm-review`, on big technical plans. See [plugins.md](plugins.md).
 
-**The code graph.** Every session and role has read-only `codegraph` tools (`.mcp.json`): who calls what, what implements what and which files use a module, for the packages/ and apps/ folders. `request.sh` rebuilds it through `scripts/team/codegraph.sh ensure` as requests start, sync and close; `pnpm codegraph` builds it by hand. It is built at a commit of `main`; each answer names that commit and the files changed since, which agents search directly. Code graph first.
+**The code graph.** Every session and role has read-only `codegraph` tools (`.mcp.json`): who calls what, what implements what and which files use a module, for the packages/ and apps/ folders. `request.sh` runs `scripts/team/codegraph.sh ensure` (`pnpm codegraph` by hand). Each answer names the commit of `main` it was built at and the files changed since, which agents search directly. Code graph first.
 
 ## The flow in 8 steps
 
@@ -82,7 +80,7 @@ How the commands are run: [protocol.md](protocol.md) section 9.
 ## Where to read more
 
 - [board.md](board.md), [protocol.md](protocol.md): what is written where; the mechanics.
-- [safety.md](safety.md) (rules every brief copies), [settings.md](settings.md) (`TEAM_*` knobs), [plugins.md](plugins.md) (Unslop and egm), [several-builders.md](several-builders.md) (more than one builder).
+- [safety.md](safety.md) (rules every prompt carries), [settings.md](settings.md) (`TEAM_*` knobs), [plugins.md](plugins.md) (Unslop and egm), [several-builders.md](several-builders.md) (more than one builder).
 - `templates/` ([task brief](templates/task-brief.md) and the rest), `specialists/` (for example [security](specialists/security.md)): the add-on prompts.
 - [lessons.md](lessons.md): what running a team of agents has taught.
 - `ORCHESTRATE.md`: the runner for large requests.

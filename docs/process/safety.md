@@ -1,6 +1,6 @@
 # Safety rules for agents
 
-Every brief that runs Docker, tests, git or touches the cloud copies the block at the end of this file. The rules protect whatever is running on the machine of whoever runs the build and the shared cloud.
+Every prompt carries the block at the end of this file: `devflow prompt` adds it, and a prompt filled by hand gets it pasted. A brief no longer copies it: its `## Safety rules` holds only what is special for the task, or `none`. The rules protect whatever is running on the machine of whoever runs the build and the shared cloud.
 
 ## What may be running on this computer
 
@@ -13,7 +13,7 @@ The same machine is used for other work. Treat everything you did not create in 
 | Other live systems | {{OTHER_SYSTEMS}} | Never touch. Never bind their ports. |
 | Anything else | Anything you do not recognise | Never touch. |
 
-**Who knows the real names.** Agents never open `.env`. The coordinator writes any non-default names into the brief's Safety block. When a brief names nothing, the defaults above apply.
+**Who knows the real names.** Agents never open `.env`. The coordinator writes any non-default names into the request's `notes.md`. When nothing names them, the defaults above apply.
 
 ## Docker
 

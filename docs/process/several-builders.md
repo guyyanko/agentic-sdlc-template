@@ -36,8 +36,8 @@ GitHub accepts exactly one claimant. The other gets `REFUSED claimed <their id>`
 Rare, and explicit.
 
 - **The giver:** integrates every approved task; finishes or drops the tasks in flight (task branches never leave the computer); writes `handoffs/<n>.md` from `templates/handoff.md` (what is merged, what was dropped, what is left); runs `bash scripts/team/request.sh push <id>`; sends the handoff file to the taker (it is not in git); then runs `bash scripts/team/request.sh close <id> --handover`.
-- **The taker:** runs `bash scripts/team/request.sh adopt <id>`, puts the handoff file into the new folder's `handoffs/`, and runs `/build resume <id>`. The planner plans what is left, numbering new tasks after the highest one already merged. Ask the giver for `spec.md`, `design.md` and `plan.md` if they help.
-- Taking it back later: `bash scripts/team/request.sh adopt <id> --again`.
+- **The taker:** runs `bash scripts/team/request.sh adopt <id> --kind K --size S` (the handoff says which), puts the handoff file into the new folder's `handoffs/`, and runs `/build resume <id>`. The planner plans what is left, numbering new tasks after the highest one already merged. Ask the giver for `spec.md`, `design.md` and `plan.md` if they help.
+- Taking it back later: `bash scripts/team/request.sh adopt <id> --kind K --size S --again`.
 
 ## Keeping up
 Keep requests small and merge them soon. `bash scripts/team/request.sh sync <id>` merges the new `main` into the request branch and runs the checks ([protocol.md](protocol.md) section 8). Run it when a request you waited for merges, and on a request more than three days old. A red `main` stops everyone: whoever merged last fixes it first.
