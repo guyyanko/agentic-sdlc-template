@@ -103,6 +103,12 @@ async function plan(ctx: Ctx, client: LinearClient, ids: Ids, asked: Asked) {
   const { labels, states } = ctx.config.linear;
   const stateId = await ids.state(states.inProgress);
   await ids.labels([asked.kind, ...asked.areas]);
+  // Also the size, on its own: a work package takes none, so one that is missing stops nothing here.
+  if (asked.size !== undefined) {
+    await ids.labels([asked.size]).catch((error: unknown) => {
+      if (!(error instanceof LinearError) || error.kind !== "rejected") throw error;
+    });
+  }
   const issue = await read(client, asked.ref);
   // A deleted issue is archived too, so this comes first.
   if (issue.trashed === true) throw new Refusal(`${issue.identifier} is deleted in Linear`);
@@ -186,7 +192,7 @@ async function blockedBy(client: LinearClient, id: string): Promise<string> {
   }
 }
 
-/** Send the claim once, then look. It is never sent a second time. */
+/** Send the claim once, then look. It is never sent a second time, also not after a wait. */
 async function claim(client: LinearClient, ids: Ids, p: Plan): Promise<void> {
   let unsure = false;
   let refused: LinearError | null = null;

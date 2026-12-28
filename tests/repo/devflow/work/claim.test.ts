@@ -483,3 +483,84 @@ describe("a second claim", () => {
     60_000,
   );
 });
+
+// "Too many requests" names a wait. The look before the claim is old by the end of it.
+describe("a claim that Linear asks to send later", () => {
+  const TOO_MANY = /^FAILED Linear says there were too many requests; nothing was changed/;
+  const DONE = uid(3, 5);
+  type Meanwhile = [string, Record<string, unknown>, number, string];
+
+  it.each<Meanwhile>([
+    ["a person takes it", { assigneeId: GRACE }, 1, "ACME-14 is assigned to grace; not yours"],
+    ["it is moved to Done", { stateId: DONE }, 1, "ACME-14 is Done; a finished issue"],
+    ["it is deleted", { trashed: true }, 1, "ACME-14 is deleted in Linear"],
+    ["a wait of 0 seconds", { stateId: DONE }, 0, "ACME-14 is Done; a finished issue"],
+  ])(
+    "is not sent a second time: %s",
+    async (_name, change, retryAfterSec, next) => {
+      const t = rigged();
+      const issue = task();
+      // A person changes the issue while the command would be waiting.
+      t.fake.before("ClaimIssue", () => void Object.assign(issue, change));
+      t.fake.fail({ operation: "ClaimIssue", kind: "rate_limit", retryAfterSec });
+      const r = await t.run(...CLAIM);
+      expect(r.out).toMatch(TOO_MANY);
+      expect(r.code).toBe(1);
+      expect(sent()).toHaveLength(1);
+      expect(issue).toMatchObject(change);
+      expect(has(14)).toEqual(["task"]);
+      expect(queue(t)).toEqual([]);
+      // Run again, it looks afresh and applies the same rules.
+      expect((await t.run(...CLAIM)).out).toContain(`REFUSED ${next}`);
+      expect(sent()).toHaveLength(1);
+    },
+    30_000,
+  );
+
+  it("still waits and asks again for the look, which changes nothing", async () => {
+    const t = rigged();
+    t.fake.fail({ operation: "ReadForClaim", kind: "rate_limit", retryAfterSec: 1 });
+    expect((await t.run(...claim("ACME-10"))).code).toBe(0);
+    expect(asked(t, "ReadForClaim")).toHaveLength(2);
+    expect(sent()).toHaveLength(1);
+  }, 30_000);
+
+  it("reads a size label that is not remembered before it looks, not after", async () => {
+    const t = rigged();
+    task();
+    // The remembered labels are from a time without "small".
+    const at = t.world.labels.findIndex((l) => l.name === "small");
+    const [small] = t.world.labels.splice(at, 1);
+    expect((await t.run(...claim("ACME-10"))).code).toBe(0);
+    t.world.labels.push(small as (typeof t.world.labels)[number]);
+    t.fake.requests.length = 0;
+    expect((await t.run(...CLAIM)).code).toBe(0);
+    const order = t.fake.requests.map((q) => q.operation);
+    expect(order).toContain("IdsLabels");
+    expect(order[order.indexOf("ClaimIssue") - 1]).toBe("ReadForClaim");
+  });
+
+  it("claims a work package although its size label is missing, as it takes none", async () => {
+    const t = rigged();
+    t.world.labels = t.world.labels.filter((l) => l.name !== "small");
+    const r = await t.run(...CLAIM);
+    expect(r.out).toBe("OK ACME-14 claimed: In Progress, feat, web (no size: work package)\n");
+  });
+
+  it("fails, without a look at the issue, when the early read of the size label fails", async () => {
+    const t = rigged();
+    task();
+    // The remembered labels are from a time without "small", so it is read again.
+    const at = t.world.labels.findIndex((l) => l.name === "small");
+    const [small] = t.world.labels.splice(at, 1);
+    expect((await t.run(...claim("ACME-10"))).code).toBe(0);
+    t.world.labels.push(small as (typeof t.world.labels)[number]);
+    t.fake.requests.length = 0;
+    t.fake.fail({ operation: "IdsLabels", kind: "rate_limit", retryAfterSec: 999 });
+    const r = await t.run(...CLAIM);
+    expect(r.out).toMatch(/too many requests/);
+    expect(r.code).toBe(1);
+    expect(asked(t, "ReadForClaim")).toEqual([]);
+    expect(sent()).toEqual([]);
+  });
+});

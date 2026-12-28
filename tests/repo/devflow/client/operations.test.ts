@@ -165,7 +165,10 @@ const GRAPHQL_TEXT =
 
 /** The imports of a file that are neither `node:` nor a file of the tool with its extension. */
 function strayImports(file: string, text: string): string[] {
-  const specifiers = [...text.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g)];
+  // Not after a quote: there "from" is a text of the program, not the word of an import.
+  const specifiers = [
+    ...text.matchAll(/(?:(?<!["'])\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g),
+  ];
   return specifiers
     .map((m) => m[1] as string)
     .filter((s) => {
@@ -194,6 +197,7 @@ describe("the tool's source", () => {
       'import a from "graphql";',
       'import b from "../../team/x.ts";',
       'await import("fs");',
+      'const fields = ["from", "state"];',
     ];
     expect(strayImports(probe, bad.join("\n"))).toEqual(["graphql", "../../team/x.ts", "fs"]);
   });

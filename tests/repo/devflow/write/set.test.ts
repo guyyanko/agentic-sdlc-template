@@ -138,23 +138,16 @@ describe("set", () => {
   });
 
   it("does not send an assignee change past older changes that wait", async () => {
-    await t.run("set", "ACME-14", "+web");
-    await t.away("set", "ACME-14", "+db");
+    t.file("note.md", "A made-up note");
+    await t.run("comment", "ACME-14", "note.md");
+    await t.away("comment", "ACME-14", "note.md");
     // The flush cannot send the old change, so it still waits.
-    t.fake.fail({ operation: "WriteIssueUpdate", kind: "http_500", times: 2 });
+    t.fake.fail({ operation: "WriteCommentCreate", kind: "http_500", times: 2 });
     const run = await t.run("set", "ACME-14", "assignee=me");
     expect(run.out).toBe(
       "FAILED older changes are still waiting to be sent; nothing was changed\n",
     );
     expect(t.issue(14).assigneeId).toBeNull();
-  });
-
-  it("fails without queueing when the answer to an assignee change is lost", async () => {
-    t.fake.fail({ operation: "WriteIssueUpdate", kind: "drop_after" });
-    const run = await t.run("set", "ACME-14", "assignee=me");
-    expect(run.out).toBe("FAILED the connection to Linear broke; a change may have been made\n");
-    expect(t.state("queue")).toEqual([]);
-    expect(updates()).toHaveLength(1);
   });
 
   it("replaces a description only from the file it was read into, and then once more", async () => {

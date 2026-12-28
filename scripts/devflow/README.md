@@ -16,10 +16,8 @@ again to update. It never touches `devflow.config.json`. A file in the copy that
 hand stops the update, with its name; put the file back (git has it) and run it again.
 
 It is a copy because Node does not run TypeScript inside `node_modules`, and committed files are
-there in every git worktree with no install step.
-
-A project's own type check, linter or formatter may need `scripts/devflow` left out. A type check
-that keeps it needs `allowImportingTsExtensions`.
+there in every git worktree with no install step. A project's own type check, linter or formatter
+may need `scripts/devflow` left out; a type check that keeps it needs `allowImportingTsExtensions`.
 
 ## Settings
 
@@ -66,6 +64,13 @@ Text that is sent to Linear always comes from a file.
 `claim` refuses an issue that one of your accounts holds and that is in progress: another agent
 may be on it. Add `--again` only to go on with your own work.
 
+`set ACME-14 state=inReview from=inProgress` changes the status only when it is one of `from=`
+(words of `linear.states`, commas between) at that moment. An issue that has the new status already
+keeps it; with any other status the whole command is refused.
+
+An issue in Linear's trash is deleted: `show` says so; `claim`, `set`, `comment`, `doc put` and
+changes that waited for it are refused. `doc get` still works.
+
 To replace a description or a document, change the file that `show ID body` or `doc get` saved,
 and send that same file. A copy, or a text that changed in Linear since, is refused: fetch it
 again into a new file and redo your change there. Use one file per agent: devflow cannot tell two
@@ -91,12 +96,14 @@ stderr. Long text goes to a file under `.build/devflow`, and its path is printed
 searches a local copy, refreshed first, and says so when it could not be. `show` uses the copy only
 when Linear cannot be reached, and says so; blockers and comments are then unknown.
 
-When Linear cannot be reached, a change may answer `OK ... queued`. It is kept on this computer
-and sent by the next command that reaches Linear. Do not repeat it. `claim`, `assignee=`, `setup`
-and `project complete` are never queued. A queued change that Linear or a rule refuses later is
-moved to `rejected.json` in the state folder, `~/.local/state/devflow/<name>`, with a line saying
-why. Read it, then make the change again by hand or let it go. A change that waits for another
-workspace than the key opens is left alone.
+A status or label change (`state=`, `+label`, `-label`), `claim`, `assignee=`, `setup` and
+`project complete` are never queued: each is made at once or not at all, so it cannot undo what a
+person did in the meantime. After `FAILED`, look at the issue before you repeat it.
+
+Other changes may answer `OK ... queued` when Linear cannot be reached. They are kept on this
+computer and sent by the next command that reaches Linear; do not repeat them. One refused later
+moves to `rejected.json` in `~/.local/state/devflow/<name>`, with the reason: make it again by
+hand or let it go. A change that waits for another workspace than the key opens is left alone.
 
 ## Limits
 

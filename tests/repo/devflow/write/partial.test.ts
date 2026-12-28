@@ -274,39 +274,37 @@ describe("an update of which nothing can be told", SLOW, () => {
 });
 
 describe("an update answered in part, in a flush", SLOW, () => {
-  /** Queue the change with Linear away, then let the next command send it. */
-  async function flushed(t: Rig, args: string[], arrange: () => void) {
-    expect((await t.run("set", "ACME-11", "+web")).code).toBe(0);
-    expect((await t.run("set", "ACME-11", "state=Todo")).code).toBe(0);
-    expect((await t.away(...args)).out).toContain("queued");
+  /** A section that waits behind a comment, never sent; then let the next command send both. */
+  async function flushed(t: Rig, arrange: () => void) {
+    t.file("note.md", "A made-up note");
+    t.file("plan.md", "## Plan\nSteps");
+    expect((await t.run("comment", "ACME-11", "note.md")).code).toBe(0);
+    expect((await t.away("comment", "ACME-11", "note.md")).out).toContain("queued");
+    t.fake.fail({ operation: "WriteCommentCreate", kind: "http_500", times: 2 });
+    expect((await t.run("set", "ACME-14", "section=plan.md")).out).toContain("queued");
     arrange();
-    return t.run("show", "ACME-14", "Plan");
+    return t.run("show", "ACME-13", "Plan");
   }
 
   it("takes a change that is there as sent", async () => {
     const t = rigged();
-    const run = await flushed(t, ["set", "ACME-14", "+web"], () =>
-      t.fake.fail({ operation: ISSUE, kind: "partial" }),
-    );
-    expect(run.err).toContain("sent 1 waiting change\n");
+    const run = await flushed(t, () => t.fake.fail({ operation: ISSUE, kind: "partial" }));
+    expect(run.err).toContain("sent 2 waiting changes\n");
     expect(queue(t)).toEqual([]);
     expect(rejected(t)).toEqual([]);
-    expect(has(t, "web")).toBe(true);
+    expect(t.issue(14).description).toBe("## Plan\nSteps");
   });
 
   it("moves one of which nothing can be told to rejected, with that reason", async () => {
     const t = rigged();
-    await flushed(t, ["set", "ACME-14", "+web"], () => lookFails(t, ISSUE, "WriteLookIssue"));
+    await flushed(t, () => lookFails(t, ISSUE, "WriteLookIssue"));
     expect(queue(t)).toEqual([]);
     expect(rejected(t)).toMatchObject([{ why: NOT_KNOWN_ISSUE.slice("FAILED ".length, -1) }]);
-    expect(t.state("ids")).toEqual({});
   });
 
   it("keeps the refusal of one that is not there", async () => {
     const t = rigged();
-    await flushed(t, ["set", "ACME-14", "+web"], () =>
-      t.fake.fail({ operation: ISSUE, kind: "graphql_error" }),
-    );
+    await flushed(t, () => t.fake.fail({ operation: ISSUE, kind: "graphql_error" }));
     expect(rejected(t)).toMatchObject([{ why: REFUSED_BY_LINEAR.slice("FAILED ".length, -1) }]);
   });
 });

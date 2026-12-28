@@ -225,21 +225,85 @@ describe("project complete", () => {
     expect(named(t, "Harbor")[0]?.statusId).toBe(COMPLETED);
   });
 
-  it.each([
-    ["timeout_after", 1],
-    ["timeout_before", 2],
-  ] as const)("is OK after %s, with %i requests", async (kind, requests) => {
+  // A lost answer is followed by one look, never by a second send.
+  const NOT_COMPLETED =
+    'FAILED "Harbor" is not completed in Linear, and the change is not sent again; look at the project before you run the command again\n';
+
+  it.each(["timeout_after", "drop_after"] as const)(
+    "is OK after %s, where it arrived, with 1 request",
+    async (kind) => {
+      const t = rigged();
+      finishAll(t);
+      t.fake.fail({ operation: "WorkProjectUpdate", kind });
+      expect((await project(t, "complete", "Harbor")).out).toBe('OK "Harbor" completed\n');
+      expect(asked(t, "WorkProjectUpdate")).toHaveLength(1);
+      expect(named(t, "Harbor")[0]?.statusId).toBe(COMPLETED);
+    },
+  );
+
+  it.each(["timeout_before", "http_500"] as const)(
+    "fails after %s, where it did not arrive, and is not sent again",
+    async (kind) => {
+      const t = rigged();
+      finishAll(t);
+      t.fake.fail({ operation: "WorkProjectUpdate", kind });
+      const r = await project(t, "complete", "Harbor");
+      expect(r.out).toBe(NOT_COMPLETED);
+      expect(r.code).toBe(1);
+      expect(asked(t, "WorkProjectUpdate")).toHaveLength(1);
+      expect(named(t, "Harbor")[0]?.statusId).not.toBe(COMPLETED);
+      expect(queue(t)).toEqual([]);
+    },
+  );
+
+  it.each(["drop_after", "timeout_after", "http_500", "timeout_before"] as const)(
+    "keeps a status that a person set after the send, when the answer was lost: %s",
+    async (kind) => {
+      const t = rigged();
+      finishAll(t);
+      const theirs = uid(5, 1);
+      expect(named(t, "Harbor")[0]?.statusId).not.toBe(theirs);
+      // Set after the send and before the look that follows it.
+      t.fake.before("WorkProjectStatusOf", () => {
+        Object.assign(named(t, "Harbor")[0] ?? {}, { statusId: theirs });
+      });
+      t.fake.fail({ operation: "WorkProjectUpdate", kind });
+      expect((await project(t, "complete", "Harbor")).out).toBe(NOT_COMPLETED);
+      expect(asked(t, "WorkProjectUpdate")).toHaveLength(1);
+      expect(named(t, "Harbor")[0]?.statusId).toBe(theirs);
+    },
+  );
+
+  const reopen = (t: Rig) => void Object.assign(t.issue(14), { stateId: uid(3, 2) });
+  const STILL_OPEN = 'REFUSED "Harbor" still has 1 unfinished issue; not completed\n';
+
+  it("is not sent a second time after too many requests", async () => {
     const t = rigged();
     finishAll(t);
-    t.fake.fail({ operation: "WorkProjectUpdate", kind });
-    expect((await project(t, "complete", "Harbor")).out).toBe('OK "Harbor" completed\n');
-    expect(asked(t, "WorkProjectUpdate")).toHaveLength(requests);
+    t.fake.before("WorkProjectUpdate", () => reopen(t));
+    t.fake.fail({ operation: "WorkProjectUpdate", kind: "rate_limit", retryAfterSec: 1 });
+    const r = await project(t, "complete", "Harbor");
+    expect(r.out).toMatch(/^FAILED Linear says there were too many requests; nothing was changed/);
+    expect(asked(t, "WorkProjectUpdate")).toHaveLength(1);
+    expect(named(t, "Harbor")[0]?.statusId).not.toBe(COMPLETED);
+  }, 30_000);
+
+  it("looks for unfinished issues again right before it sends", async () => {
+    const t = rigged();
+    finishAll(t);
+    // Reopened after the command's own look, while the statuses are read.
+    t.fake.before("IdsProjectStatuses", () => reopen(t));
+    expect((await project(t, "complete", "Harbor")).out).toBe(STILL_OPEN);
+    expect(asked(t, "WorkProjectUpdate")).toEqual([]);
   });
 
   it("says when it is not known, and queues nothing", async () => {
     const t = rigged();
     finishAll(t);
-    t.fake.fail({ operation: "WorkProjectUpdate", kind: "http_500", times: 2 });
+    t.fake.before("WorkProjectUpdate", () =>
+      t.fake.fail({ operation: "WorkProjectStatusOf", kind: "http_500" }),
+    );
+    t.fake.fail({ operation: "WorkProjectUpdate", kind: "http_500" });
     const r = await project(t, "complete", "Harbor");
     expect(r.out).toBe(
       'FAILED it is not known whether "Harbor" was completed; run the command again\n',
