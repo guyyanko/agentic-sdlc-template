@@ -223,7 +223,7 @@ async function complete(ctx: Ctx, args: string[]): Promise<void> {
     const { error } = result;
     if ((result.status === "keep" && result.maybeWritten) || error instanceof NotKnown) {
       throw new Failure(
-        `it is not known whether ${quoted(name)} was completed; run the command again`,
+        `it is not known whether ${quoted(name)} was completed; look at the project in Linear before you run the command again`,
       );
     }
     if (error instanceof LinearError && error.kind === "unreachable") {

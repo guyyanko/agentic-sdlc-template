@@ -164,9 +164,12 @@ export async function turnIntoProject(cwd: string, beside: string, o: ProjectOpt
       put(request(id), { meta: lines.join(""), ...files });
     },
     signOut: () => writeFileSync(join(gh, "signed-out"), ""),
-    /** What `gh pr view` prints from now on. */
-    prView: (state: string, headRefOid = "") =>
-      writeFileSync(join(gh, "view"), JSON.stringify({ state, url: PR_URL, headRefOid })),
+    /** What `gh pr view` prints from now on; `base: null` leaves the base branch out. */
+    prView: (state: string, headRefOid = "", base: string | null = "main") =>
+      writeFileSync(
+        join(gh, "view"),
+        JSON.stringify({ state, url: PR_URL, headRefOid, baseRefName: base ?? undefined }),
+      ),
     ghCalls: () => (existsSync(join(gh, "calls")) ? readFileSync(join(gh, "calls"), "utf8") : ""),
     /** What the stub request.sh answers to one of its commands. */
     answers(name: string, a: { out?: string; err?: string; code?: number }) {

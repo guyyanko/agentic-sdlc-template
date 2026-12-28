@@ -458,7 +458,10 @@ const projectUpdate: Operation = {
   async check(client, w, maybeWritten) {
     // Sent before: one look, never a second send. A person may have set another status since.
     if (maybeWritten) {
-      const there = await completed(client, w);
+      // A look that is refused must not read as a refusal of the change, which may have arrived.
+      const there = await completed(client, w).catch(() => {
+        throw new NotKnown(w);
+      });
       if (there) return there;
       throw new Failure(
         `${w.ref} is not completed in Linear, and the change is not sent again; look at the project before you run the command again`,

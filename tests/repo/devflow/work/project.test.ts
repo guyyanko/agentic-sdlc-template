@@ -297,6 +297,9 @@ describe("project complete", () => {
     expect(asked(t, "WorkProjectUpdate")).toEqual([]);
   });
 
+  const UNKNOWN =
+    'it is not known whether "Harbor" was completed; look at the project in Linear before you run the command again';
+
   it("says when it is not known, and queues nothing", async () => {
     const t = rigged();
     finishAll(t);
@@ -305,11 +308,24 @@ describe("project complete", () => {
     );
     t.fake.fail({ operation: "WorkProjectUpdate", kind: "http_500" });
     const r = await project(t, "complete", "Harbor");
-    expect(r.out).toBe(
-      'FAILED it is not known whether "Harbor" was completed; run the command again\n',
-    );
+    expect(r.out).toBe(`FAILED ${UNKNOWN}\n`);
     expect(queue(t)).toEqual([]);
   });
+
+  it.each(["forbidden", "graphql_error"] as const)(
+    "says it is not known when the answer was lost and the look is refused (%s)",
+    async (look) => {
+      const t = rigged();
+      finishAll(t);
+      t.fake.before("WorkProjectUpdate", () =>
+        t.fake.fail({ operation: "WorkProjectStatusOf", kind: look }),
+      );
+      t.fake.fail({ operation: "WorkProjectUpdate", kind: "drop_after" });
+      const r = await project(t, "complete", "Harbor");
+      expect([r.code, r.out]).toEqual([1, `FAILED ${UNKNOWN}\n`]);
+      expect(asked(t, "WorkProjectUpdate")).toHaveLength(1);
+    },
+  );
 
   it.each([
     ["forbidden", "FAILED this key may not do that: You do not have permission\n", true],

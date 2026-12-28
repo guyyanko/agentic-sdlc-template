@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Ctx } from "../../../../scripts/devflow/core/context.ts";
 import { createState, textHash } from "../../../../scripts/devflow/core/state.ts";
+import { command as set } from "../../../../scripts/devflow/linear/commands/set.ts";
 import { recordText } from "../../../../scripts/devflow/linear/write.ts";
 import { cleanup, uid } from "../fake/index.ts";
 import { ADA, ADA_SECOND, GRACE, KEY, type Rig, rig, SHAPED } from "./helpers.ts";
@@ -266,5 +267,55 @@ describe("set", () => {
     const run = await t.run("set", "ACME-14", `section=${outside}`);
     expect(run.out).toMatch(/^REFUSED outside the project and the temporary folders/);
     expect(t.fake.requests).toEqual([]);
+  });
+});
+
+describe("set holder=me", () => {
+  const DONE = ["set", "ACME-14", "state=done", "holder=me"];
+
+  it("refuses an issue that another person holds, in the same words, and changes nothing", async () => {
+    Object.assign(t.issue(14), { assigneeId: GRACE });
+    const state = t.issue(14).stateId;
+    const run = await t.run(...DONE);
+    expect([run.code, run.out]).toEqual([
+      1,
+      "REFUSED ACME-14 is assigned to grace; nothing was changed\n",
+    ]);
+    expect(updates()).toEqual([]);
+    expect([t.issue(14).stateId, t.issue(14).assigneeId]).toEqual([state, GRACE]);
+  });
+
+  it.each([
+    ["nobody", null],
+    ["me", ADA_SECOND],
+  ])("changes an issue that %s holds, and no assignee", async (_, assigneeId) => {
+    Object.assign(t.issue(14), { assigneeId });
+    const run = await t.run(...DONE);
+    expect(run.out).toBe("OK ACME-14 state Done\n");
+    expect(updates()).toEqual([expect.objectContaining({ input: { stateId: uid(3, 5) } })]);
+    expect(t.issue(14).assigneeId).toBe(assigneeId);
+  });
+
+  it('says the set-up is wrong, not that the issue is held, when the key\'s user is not in "me"', async () => {
+    Object.assign(t.issue(14), { assigneeId: GRACE });
+    t.env.DEVFLOW_ME = ADA_SECOND;
+    const run = await t.run(...DONE);
+    expect(run.out).toBe('REFUSED the user of this key is not in "me", so nothing was changed\n');
+    expect(updates()).toEqual([]);
+  });
+
+  it.each([
+    [["holder=me"], "holder needs state="],
+    [["holder=me", "+web"], "holder needs state="],
+    [["state=done", "holder=none"], "holder is me"],
+  ])("exits 2 for %j and asks Linear nothing", async (args, message) => {
+    const run = await t.run("set", "ACME-14", ...args);
+    expect(run.code).toBe(2);
+    expect(run.err).toContain(message);
+    expect(t.fake.requests).toEqual([]);
+  });
+
+  it("is named in the usage text of set", () => {
+    expect(set.usage).toContain("holder=me");
   });
 });

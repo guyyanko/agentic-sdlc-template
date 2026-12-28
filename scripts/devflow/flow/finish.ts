@@ -6,7 +6,7 @@ import type { Command, Ctx } from "../core/context.ts";
 import { answer, clean, Failure, ok, Refusal, UsageError } from "../core/output.ts";
 import { createState } from "../core/state.ts";
 import { linear } from "./linear.ts";
-import { boardRows, type Request, readRequest, readText } from "./request.ts";
+import { boardRows, isOpen, type Request, readRequest, readRequests, readText } from "./request.ts";
 import { gitRead, type StepResult, step, stepFailed } from "./run.ts";
 
 const ENDINGS = ["--milestone", "--abandon", "--no-pr", "--handover"];
@@ -24,12 +24,31 @@ function parse(args: string[]): { id: string | undefined; ending: string | undef
   return { id: ids[0], ending: flags[0] };
 }
 
+/**
+ * What `request.sh` refuses because work is not in main, in the words of this command: its own
+ * advice names its commands, and a long line of it is cut. None of these may lead to --abandon.
+ */
+function notInMain(id: string, word: string, ending: string | undefined): string | undefined {
+  if (word === "pr_not_into_main") {
+    return `the pull request of ${id} was merged into another branch than main; nothing was removed. Publish it again to open one into main`;
+  }
+  if (word === "no_pr_base") {
+    return `GitHub did not say which branch the pull request of ${id} was merged into; nothing was removed. Run it again`;
+  }
+  if (word !== "unmerged_commits") return undefined;
+  return ending === "--no-pr"
+    ? `--no-pr is for a spike. build/${id} has commits main does not have; nothing was removed. Publish them, finish after that merge`
+    : `build/${id} has commits that main does not have; nothing was removed. Publish them, then finish again after that merge`;
+}
+
 async function closeStep(ctx: Ctx, id: string, ending: string | undefined): Promise<StepResult> {
   const result =
     ending === "--milestone"
       ? await step(ctx, "next", id)
       : await step(ctx, "close", id, ...(ending === undefined ? [] : [ending]));
   if (result.ok) return result;
+  const words = result.word === "REFUSED" ? notInMain(id, result.rest, ending) : undefined;
+  if (words !== undefined) throw new Refusal(words);
   const failed = stepFailed(result);
   if (result.word === "REFUSED" && result.rest === "pr_not_merged") {
     throw new Refusal(`the pull request of ${id} is not merged yet`, (failed as Refusal).details);
@@ -146,6 +165,53 @@ async function leftOvers(ctx: Ctx, r: Request): Promise<void> {
 
 const why = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** The second line of the `issue` file: Linear answered about the issue, so it is not asked again. */
+const FINISHED = "finished";
+
+const dealtWith = (r: Request) =>
+  (readText(join(r.dir, "issue")) ?? "").split(/\r?\n/).slice(1).includes(FINISHED);
+
+function writeDealtWith(ctx: Ctx, r: Request, issue: string): void {
+  try {
+    const path = join(r.dir, "issue");
+    const text = readText(path) ?? `${issue}\n`;
+    appendFileSync(path, `${text.endsWith("\n") ? "" : "\n"}${FINISHED}\n`);
+  } catch (error) {
+    ctx.err(answer(`note: it was not written down that ${issue} was dealt with: ${why(error)}`));
+  }
+}
+
+/** Sets the issue of a merged request to Done, once. */
+async function setDone(ctx: Ctx, r: Request, id: string): Promise<{ done?: string; not?: string }> {
+  if (dealtWith(r)) {
+    ctx.err(answer(`note: ${id} was dealt with by an earlier finish and is unchanged in Linear`));
+    return {};
+  }
+  const other = readRequests(ctx).find(
+    (o) => o.id !== r.id && isOpen(o) && o.issue?.toUpperCase() === id.toUpperCase(),
+  );
+  if (other !== undefined) {
+    const names = `the open request ${other.id} names it too`;
+    ctx.err(answer(`note: ${id} is unchanged in Linear: ${names}`));
+    return {};
+  }
+  // Closed before this run: someone else may work on the issue by now.
+  const holder = isOpen(r) ? [] : ["holder=me"];
+  const said = await linear(ctx, ["set", id, "state=done", "from=inReview,inProgress", ...holder]);
+  const name = ctx.config.linear.states.done;
+  // Someone, or Linear itself, moved or took the issue: that stands.
+  const refused = said.line.startsWith("REFUSED ");
+  if (said.code === 0 || refused) {
+    if (refused) ctx.err(said.line);
+    writeDealtWith(ctx, r, id);
+    return refused ? {} : { done: `; ${id} is ${name}` };
+  }
+  // The answer line may cut the reason.
+  ctx.err(said.line);
+  const reason = said.line.replace(/^FAILED /, "");
+  return { not: `${id} was not set to ${name}; run the same command again (${reason})` };
+}
+
 export const command: Command = {
   needsConfig: "optional",
   live: false,
@@ -200,19 +266,9 @@ export const command: Command = {
       if (ending !== undefined || !ctx.hasConfig) {
         ctx.err(answer(`note: ${r.issue} is unchanged in Linear`));
       } else {
-        const said = await linear(ctx, ["set", r.issue, "state=done", "from=inReview,inProgress"]);
-        const name = ctx.config.linear.states.done;
-        if (said.code === 0) issue = `; ${r.issue} is ${name}`;
-        // Someone, or Linear itself, moved the issue: that stands.
-        else if (said.line.startsWith("REFUSED ")) ctx.err(said.line);
-        else {
-          // The answer line may cut the reason.
-          ctx.err(said.line);
-          const reason = said.line.replace(/^FAILED /, "");
-          problems.push(
-            `${r.issue} was not set to ${name}; run the same command again (${reason})`,
-          );
-        }
+        const { done, not } = await setDone(ctx, r, r.issue);
+        issue = done ?? "";
+        if (not !== undefined) problems.push(not);
       }
     }
 

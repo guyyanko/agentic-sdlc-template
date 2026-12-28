@@ -28,7 +28,7 @@ import {
   writeWorkspace,
 } from "../write.ts";
 
-const FIELDS = ["state", "from", "blocked-by", "assignee", "body", "section"];
+const FIELDS = ["state", "from", "blocked-by", "assignee", "holder", "body", "section"];
 
 type StateWord = keyof Ctx["config"]["linear"]["states"];
 
@@ -65,6 +65,9 @@ function parse(ctx: Ctx, args: string[]) {
   if (assignee !== undefined && assignee !== "me" && assignee !== "none") {
     throw new UsageError("assignee is me or none");
   }
+  const holder = fields.get("holder");
+  if (holder !== undefined && holder !== "me") throw new UsageError("holder is me");
+  if (holder !== undefined && !fields.has("state")) throw new UsageError("holder needs state=");
   if (fields.has("body") && fields.has("section")) {
     throw new UsageError("body and section cannot go together");
   }
@@ -83,12 +86,15 @@ function parse(ctx: Ctx, args: string[]) {
     from: fromWords.map((word) => states[word]),
     blocker: blocker === undefined ? undefined : issueRef(blocker),
     assignee,
+    holder,
     body: fields.get("body"),
     section: fields.get("section"),
     add: [...new Set(add)],
     remove: [...new Set(remove)],
   };
 }
+
+const NOT_ME = 'the user of this key is not in "me", so nothing was changed';
 
 /** The new description and what it was made from, or nothing when it is not changed. */
 async function describe(
@@ -137,6 +143,7 @@ export const command: Command = {
       [body=FILE | section=FILE]
   state: a word of devflow.config.json or the name in Linear; labels: names in Linear
   from=A[,B] changes the state only when it is one of these now (words of devflow.config.json)
+  holder=me (with state=): refused when someone who is not "me" holds the issue
   state, labels and assignee are changed at once or not at all, never later
   body=FILE replaces the description: FILE is the one "show ID body" wrote
   section=FILE adds a "## Name" section at its end
@@ -191,22 +198,43 @@ export const command: Command = {
       const issue = await updateNow(ctx, client, ids, async () => {
         const me = assignee === "me" ? await ids.viewer() : null;
         if (me !== null && !ctx.settings.me.includes(me.id)) {
-          throw new SetupRefusal('the user of this key is not in "me", so nothing was changed');
+          throw new SetupRefusal(NOT_ME);
         }
-        const live = await readIssue(client, ref);
-        notDeleted(live);
-        const has = live.assignee;
-        if (assignee !== undefined && has !== null && !ctx.settings.me.includes(has.id)) {
-          throw new Refusal(`${live.identifier} is assigned to ${clean(has.displayName, 60)}`);
-        }
+        // The issue, and everything about it that can refuse: all on one look.
+        const look = async () => {
+          const live = await readIssue(client, ref);
+          notDeleted(live);
+          const has = live.assignee;
+          if (assignee !== undefined && has !== null && !ctx.settings.me.includes(has.id)) {
+            throw new Refusal(`${live.identifier} is assigned to ${clean(has.displayName, 60)}`);
+          }
+          if (asked.holder !== undefined && has !== null && !ctx.settings.me.includes(has.id)) {
+            // With a wrong "me" everyone is another person: that is the set-up, not the issue.
+            if (!ctx.settings.me.includes((await ids.viewer()).id)) throw new SetupRefusal(NOT_ME);
+            throw new Refusal(
+              `${live.identifier} is assigned to ${clean(has.displayName, 60)}; nothing was changed`,
+            );
+          }
+          return live;
+        };
+        let live = await look();
         const change: { stateId?: string } & Record<string, unknown> = { ...plain };
         if (fromIds.length > 0) {
+          let allowed = fromIds;
+          if (live.state.id !== change.stateId && !allowed.includes(live.state.id)) {
+            // These may be remembered ids of states that were replaced: a refusal must be about
+            // the issue, so they are read afresh first.
+            ids.forget();
+            change.stateId = await ids.state(stateName as string);
+            allowed = [];
+            for (const name of asked.from) allowed.push(await ids.state(name));
+            // A person may have moved or taken the issue while those were read.
+            live = await look();
+          }
           if (live.state.id === change.stateId) {
             delete change.stateId;
             done[0] = `already ${stateName}`;
-          } else if (!fromIds.includes(live.state.id)) {
-            // The ids of `from` may be remembered ones of states that were replaced.
-            ids.forget();
+          } else if (!allowed.includes(live.state.id)) {
             const now = clean(live.state.name, 40);
             throw new Refusal(
               `${live.identifier} is ${now}, not ${either(asked.from)}; nothing was changed`,

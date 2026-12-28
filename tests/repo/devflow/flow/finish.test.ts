@@ -1,6 +1,6 @@
 // `devflow finish`: `request.sh close` or `next`, the follow-ups, Linear and the leftovers. Against
 // the real request.sh or a stub of it, a stub gh and the fake Linear.
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createState } from "../../../../scripts/devflow/core/state.ts";
@@ -23,12 +23,18 @@ const BRANCH = `build/${DEMO}`;
 const FINISH = ["finish", DEMO];
 const MOVED = `- [web] a made-up follow-up (from ${DEMO})\n`;
 const UNCHANGED = "note: ACME-14 is unchanged in Linear";
+const DEALT = "note: ACME-14 was dealt with by an earlier finish and is unchanged in Linear\n";
 const lines = (text: string) => text.split("\n").slice(0, -1);
 const last = (text: string) => lines(text).at(-1) ?? "";
 const backlog = (s: Sandbox) => join(s.cwd, ".build/backlog.md");
 const backlogText = (s: Sandbox) =>
   existsSync(backlog(s)) ? readFileSync(backlog(s), "utf8") : null;
 const meta = (s: Sandbox) => readFileSync(join(s.request(DEMO), "meta"), "utf8");
+const issueFile = (s: Sandbox) => readFileSync(join(s.request(DEMO), "issue"), "utf8");
+const makeSpike = (s: Sandbox) =>
+  writeFileSync(join(s.request(DEMO), "meta"), meta(s).replace("kind=feat", "kind=spike"));
+/** The id of 50 characters: the longest there can be. */
+const LONG = `20260105-${"s".repeat(41)}`;
 
 const issue = (s: Sandbox) =>
   s.world.issues.find((i) => i.number === 14) as NonNullable<Sandbox["world"]["issues"][number]>;
@@ -98,9 +104,9 @@ describe("finish with the real request.sh", () => {
     );
     expect(stateName(s)).toBe("Done");
     const again = await s.run(FINISH);
-    expect(last(again.out)).toBe(
-      `OK ${DEMO} closed; 0 follow-ups moved to the backlog; ACME-14 is Done`,
-    );
+    expect(last(again.out)).toBe(`OK ${DEMO} closed; 0 follow-ups moved to the backlog`);
+    expect(again.err).toContain(DEALT);
+    expect(issueFile(s)).toBe("ACME-14\nfinished\n");
     expect(run.out + run.err + again.out + again.err + backlogText(s)).not.toContain(KEY);
     expect(backlogText(s)).toBe(MOVED);
   });
@@ -134,8 +140,11 @@ describe("finish with the real request.sh", () => {
     await s.git("commit", "-q", "-m", "feat: later");
     const tip = await s.git("rev-parse", "HEAD");
     const run = await s.run(FINISH);
-    expect([run.code, last(run.out)]).toEqual([1, "REFUSED unmerged_commits"]);
-    expect(run.err).toContain("that the merged pull request did not have, so nothing was removed");
+    expect([run.code, last(run.out)]).toEqual([
+      1,
+      `REFUSED ${BRANCH} has commits that main does not have; nothing was removed. Publish them, then finish again after that merge`,
+    ]);
+    expect(run.err).toBe("");
     expect(await s.git("rev-parse", BRANCH)).toBe(tip);
     expect(backlogText(s)).toBeNull();
     expect(s.fake?.requests).toEqual([]);
@@ -211,8 +220,46 @@ describe("finish with the real request.sh", () => {
     expect(meta(s)).toContain("status=cancelled\n");
   });
 
+  it.each([
+    ["into another branch", "release", [], "was merged into another branch than main"],
+    ["into another branch", "release", ["--milestone"], "was merged into another branch than main"],
+    ["into an unnamed branch", null, [], "GitHub did not say which branch"],
+    ["into an unnamed branch", null, ["--milestone"], "GitHub did not say which branch"],
+  ])("removes, moves and sends nothing when merged %s (%j, %j)", async (_, base, flags, words) => {
+    const s = await merged({ linear: true });
+    const tip = await s.git("rev-parse", "HEAD");
+    s.prView("MERGED", tip, base);
+    const run = await s.run([...FINISH, ...flags]);
+    expect(run.code).toBe(1);
+    expect(last(run.out)).toMatch(/^REFUSED /);
+    expect(last(run.out)).toContain(words);
+    expect(last(run.out)).toContain("nothing was removed");
+    expect(run.err).toBe("");
+    expect(await s.git("rev-parse", BRANCH)).toBe(tip);
+    expect(await s.git("symbolic-ref", "--short", "HEAD")).toBe(BRANCH);
+    expect(backlogText(s)).toBeNull();
+    expect(s.fake?.requests).toEqual([]);
+    expect(stateName(s)).toBe("In Review");
+    expect(issueFile(s)).toBe("ACME-14\n");
+  });
+
+  it("refuses --no-pr for a feature with commits that main does not have, and moves nothing", async () => {
+    const s = await merged({ linear: true });
+    const tip = await s.git("rev-parse", "HEAD");
+    s.prView("OPEN");
+    const run = await s.run([...FINISH, "--no-pr"]);
+    expect([run.code, last(run.out)]).toEqual([
+      1,
+      `REFUSED --no-pr is for a spike. ${BRANCH} has commits main does not have; nothing was removed. Publish them, finish after that merge`,
+    ]);
+    expect(await s.git("rev-parse", BRANCH)).toBe(tip);
+    expect(backlogText(s)).toBeNull();
+    expect(s.fake?.requests).toEqual([]);
+  });
+
   it("changes nothing in Linear for --no-pr", async () => {
     const s = await merged({ linear: true });
+    makeSpike(s);
     s.prView("OPEN");
     const run = await s.run([...FINISH, "--no-pr"]);
     expect(run.code, run.out + run.err).toBe(0);
@@ -536,6 +583,7 @@ describe("finish around a stub request.sh", () => {
     expect(stateName(s)).toBe("Done");
 
     setState(s, "In Review");
+    put(s.request(DEMO), { issue: "ACME-14\n" });
     s.fake?.fail({ kind: "forbidden", times: 1000 });
     const run = await s.run(FINISH);
     expect(last(run.out)).toContain("the follow-ups were not moved");
@@ -564,6 +612,142 @@ describe("finish around a stub request.sh", () => {
       "REFUSED ACME-14 is Todo, not In Review or In Progress; nothing was changed\n",
     );
     expect(stateName(s)).toBe("Todo");
+  });
+
+  it.each([
+    ["REFUSED pr_not_into_main", []],
+    ["REFUSED pr_not_into_main", ["--milestone"]],
+    ["REFUSED no_pr_base", []],
+    ["REFUSED unmerged_commits", []],
+    ["REFUSED unmerged_commits", ["--no-pr"]],
+  ])("answers %s %j uncut with an id of 50 characters, in its own words", async (result, flags) => {
+    const s = await stubbed();
+    expect(LONG).toHaveLength(50);
+    s.writeRequest(LONG);
+    const answer = {
+      out: `RESULT ${LONG} ${result}\n`,
+      err: "use request.sh --abandon\n",
+      code: 1,
+    };
+    s.answers("close", answer);
+    s.answers("next", answer);
+    const run = await s.run(["finish", LONG, ...flags]);
+    expect(run.code).toBe(1);
+    const line = last(run.out);
+    expect(line).toContain(LONG);
+    expect(line).not.toContain("…");
+    expect(line.length).toBeLessThanOrEqual(200);
+    expect(run.out + run.err).not.toMatch(/--abandon|request\.sh/);
+  });
+
+  /** An issue that is In Review, and a request that names it. */
+  const linked = async (files: Record<string, string> = {}) =>
+    stubbed({ issue: "ACME-14\n", ...files }, { linear: true });
+  const finishedRun = async (s: Sandbox, args: string[] = FINISH) => {
+    const run = await s.run(args);
+    expect(run.code, run.out + run.err).toBe(0);
+    return run;
+  };
+  /** The run before this one closed the request and then could not reach Linear. */
+  async function failedFirst(s: Sandbox): Promise<void> {
+    s.fake?.fail({ kind: "forbidden", times: 1 });
+    expect((await s.run(FINISH)).code).toBe(1);
+    expect(issueFile(s)).toBe("ACME-14\n");
+    // request.sh closed it; the stub does not write that.
+    s.writeRequest(DEMO, { status: "done" });
+  }
+  const sent = (s: Sandbox) => s.fake?.requests.length ?? 0;
+
+  it("leaves an issue that was opened again after it finished, and asks Linear nothing", async () => {
+    const s = await linked();
+    await finishedRun(s);
+    expect(stateName(s)).toBe("Done");
+    setState(s, "In Progress");
+    const before = sent(s);
+    const run = await finishedRun(s);
+    expect(run.err).toBe(DEALT);
+    expect(last(run.out)).toBe(`OK ${DEMO} closed; 0 follow-ups moved to the backlog`);
+    expect([stateName(s), sent(s)]).toEqual(["In Progress", before]);
+    expect(issueFile(s)).toBe("ACME-14\nfinished\n");
+  });
+
+  it("also counts a refusal about the issue as dealt with", async () => {
+    const s = await linked();
+    setState(s, "Todo");
+    await finishedRun(s);
+    expect(issueFile(s)).toBe("ACME-14\nfinished\n");
+    setState(s, "In Progress");
+    expect((await finishedRun(s)).err).toBe(DEALT);
+    expect(stateName(s)).toBe("In Progress");
+  });
+
+  it("adds its line below an issue id that has no line break", async () => {
+    const s = await linked({ issue: "ACME-14" });
+    await finishedRun(s);
+    expect(issueFile(s)).toBe("ACME-14\nfinished\n");
+  });
+
+  it("says so when the line cannot be written, and is still OK", async () => {
+    const s = await linked();
+    const file = join(s.request(DEMO), "issue");
+    chmodSync(file, 0o400);
+    const run = await finishedRun(s);
+    expect(run.err).toContain("note: it was not written down that ACME-14 was dealt with");
+    expect(stateName(s)).toBe("Done");
+  });
+
+  it("does not move an issue that another open request names, and names that request", async () => {
+    const s = await linked();
+    const other = "20260104-other";
+    s.writeRequest(other, {}, { issue: "acme-14\n" });
+    const run = await finishedRun(s);
+    expect(run.err).toBe(
+      `note: ACME-14 is unchanged in Linear: the open request ${other} names it too\n`,
+    );
+    expect([stateName(s), sent(s)]).toEqual(["In Review", 0]);
+    expect(issueFile(s)).toBe("ACME-14\n");
+    // Once that one is closed, the same command sets it.
+    s.writeRequest(other, { status: "cancelled" });
+    expect(last((await finishedRun(s)).out)).toContain("ACME-14 is Done");
+  });
+
+  it("leaves an issue that another person holds when the request was closed already", async () => {
+    const s = await linked();
+    await failedFirst(s);
+    setState(s, "In Progress");
+    issue(s).assigneeId = uid(2, 3);
+    const run = await finishedRun(s);
+    expect(run.err).toContain("REFUSED ACME-14 is assigned to grace; nothing was changed\n");
+    expect([stateName(s), issue(s).assigneeId]).toEqual(["In Progress", uid(2, 3)]);
+    expect(issueFile(s)).toBe("ACME-14\nfinished\n");
+  });
+
+  it("sets Done when run again after a failure and nobody else holds the issue", async () => {
+    const s = await linked();
+    await failedFirst(s);
+    expect(last((await finishedRun(s)).out)).toContain("ACME-14 is Done");
+    expect(issueFile(s)).toBe("ACME-14\nfinished\n");
+  });
+
+  it("sets Done in the first run also when another person holds the issue", async () => {
+    const s = await linked();
+    issue(s).assigneeId = uid(2, 3);
+    expect(last((await finishedRun(s)).out)).toContain("ACME-14 is Done");
+    expect([stateName(s), issue(s).assigneeId]).toEqual(["Done", uid(2, 3)]);
+  });
+
+  it("sets Done when the remembered ids are those of a state that was replaced", async () => {
+    const s = await linked();
+    // A first change by another request leaves the ids of the states remembered.
+    await finishedRun(s);
+    const old = s.world.states.find((x) => x.name === "In Review") as { id: string };
+    const replaced = { ...old, id: uid(3, 90) };
+    s.world.states.splice(s.world.states.indexOf(old as never), 1, replaced as never);
+    issue(s).stateId = replaced.id;
+    put(s.request(DEMO), { issue: "ACME-14\n" });
+    const run = await finishedRun(s);
+    expect([run.err, stateName(s)]).toEqual(["", "Done"]);
+    expect(issueFile(s)).toBe("ACME-14\nfinished\n");
   });
 
   it("asks Linear nothing for a request without an issue", async () => {

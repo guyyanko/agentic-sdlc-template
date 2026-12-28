@@ -23,7 +23,11 @@ Linear. `status` reads local files only.
 linked issue, `publish` moves it from In Progress to In Review.
 
 They never merge a pull request, push by themselves, or change a branch in a way `request.sh` does
-not. `finish` refuses to close a branch with commits the merged pull request did not contain. If
+not. `finish` closes and removes nothing when the pull request was merged into another branch than
+`main`, when the branch has commits that are in neither the pull request nor `main`, or for
+`--no-pr` with such commits on anything but a spike. It sets the issue to Done once: run again, it
+leaves it alone. It leaves one that another open request names, and, when the request was closed
+before this run, one that someone else holds. If
 Linear cannot be asked because of the key or the settings, `publish` and `finish` answer `FAILED`
 after their main step: fix the cause and run the same command again.
 
@@ -89,7 +93,8 @@ may be on it. Add `--again` only to go on with your own work.
 
 `set ACME-14 state=inReview from=inProgress` changes the status only when it is one of `from=`
 (words of `linear.states`, commas between) at that moment. An issue that has the new status already
-keeps it; with any other status the whole command is refused.
+keeps it; with any other status the whole command is refused. With `holder=me` it is also refused
+when someone who is not "me" holds the issue.
 
 An issue in Linear's trash is deleted: `show` says so; `claim`, `set`, `comment`, `doc put` and
 changes that waited for it are refused. `doc get` still works.

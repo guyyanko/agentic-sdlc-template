@@ -499,7 +499,7 @@ describe("set state= from=", SLOW, () => {
     expect(sent(t)).toEqual(["WriteRelationCreate"]);
   });
 
-  it("reads the ids again after a refusal, so that a replaced state is found next time", async () => {
+  it("reads the ids afresh before it refuses, so that a replaced state of from= is found", async () => {
     const t = rigged();
     await warm(t);
     // "In Progress" is replaced in Linear by a state of the same name.
@@ -508,9 +508,44 @@ describe("set state= from=", SLOW, () => {
     Object.assign(old as object, { id: replaced });
     at(t, replaced);
     const args = ["set", "ACME-14", "state=inReview", "from=inProgress"];
-    expect((await t.run(...args)).out).toMatch(/^REFUSED ACME-14 is In Progress/);
     expect((await t.run(...args)).out).toBe("OK ACME-14 state In Review\n");
   });
+
+  it("reads the target state afresh too: an issue in the replaced one is there already", async () => {
+    const t = rigged();
+    await warm(t);
+    const replaced = uid(3, 90);
+    const old = t.world.states.find((s) => s.id === IN_REVIEW);
+    Object.assign(old as object, { id: replaced });
+    at(t, replaced);
+    const run = await t.run("set", "ACME-14", "state=inReview", "from=inProgress");
+    expect(run.out).toBe("OK ACME-14 already In Review\n");
+    expect(updates(t)).toEqual([]);
+  });
+
+  // "In Review" is replaced, so the states are read again; a person acts just before that answer.
+  it.each([
+    ["moves the issue to Todo", { stateId: uid(3, 2) }, "is Todo, not In Progress or In Review"],
+    ["takes the issue", { assigneeId: uid(2, 3) }, "is assigned to grace"],
+    ["deletes the issue", { trashed: true }, "is deleted in Linear"],
+  ])(
+    "looks at the issue again after that, and refuses when a person %s",
+    async (_, theirs, why) => {
+      const t = rigged();
+      await warm(t);
+      const replaced = uid(3, 90);
+      const old = t.world.states.find((s) => s.id === IN_REVIEW);
+      Object.assign(old as object, { id: replaced });
+      at(t, replaced);
+      t.fake.before("IdsStates", () => void Object.assign(t.issue(14), theirs));
+      const run = await t.run(
+        ...["set", "ACME-14", "state=done", "from=inProgress,inReview", "holder=me"],
+      );
+      expect(run.out).toContain(`REFUSED ACME-14 ${why}`);
+      expect(updates(t)).toEqual([]);
+      expect(t.issue(14)).toMatchObject(theirs);
+    },
+  );
 
   it.each([["state=done"], ["+web"]])(
     "changes %s on someone else's issue when the assignee is not asked for",

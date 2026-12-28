@@ -196,7 +196,7 @@ describe("an update answered in part", SLOW, () => {
     );
     t.fake.fail({ operation: PROJECT, kind: "partial" });
     expect((await t.run("project", "complete", "Lagoon")).out).toBe(
-      'FAILED it is not known whether "Lagoon" was completed; run the command again\n',
+      'FAILED it is not known whether "Lagoon" was completed; look at the project in Linear before you run the command again\n',
     );
     expect(writes(t)).toEqual([PROJECT]);
     expect(t.state("ids")).toEqual({});
