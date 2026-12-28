@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "allowImportingTsExtensions": true, "erasableSyntaxOnly": true },
-  "include": ["tests", "scripts/team", "vitest.config.ts", "vitest.shared.ts"]
+  "include": ["tests", "scripts/team", "scripts/devflow", "vitest.config.ts", "vitest.shared.ts"]
 }

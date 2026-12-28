@@ -145,6 +145,7 @@ You need [Claude Code](https://code.claude.com/docs), Node 24 or newer, pnpm, gi
 | `docs/process/` | The method in full, the safety rules and the document templates |
 | `docs/product/`, `docs/design/` | Starting pages for your project to fill in |
 | `scripts/team/` | Branches, merging, machine load and the code map |
+| `scripts/devflow/` | Optional: `devflow`, a Linear board for agents. The method here does not use it |
 | `ORCHESTRATE.md` | How large requests run |
 | `tests/repo/` | Tests that keep this kit working |
 

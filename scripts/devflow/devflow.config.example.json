@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "name": "acme-app",
+  "linear": {
+    "team": "ACME",
+    "workspace": "acme",
+    "states": {
+      "backlog": "Backlog",
+      "todo": "Todo",
+      "inProgress": "In Progress",
+      "inReview": "In Review",
+      "done": "Done"
+    },
+    "labels": {
+      "types": {
+        "request": "request",
+        "workPackage": "work-package",
+        "needsYou": "needs-you",
+        "task": "task"
+      },
+      "kinds": { "feat": "feat", "bug-fix": "bug-fix" },
+      "sizes": { "small": "small", "medium": "medium", "large": "large" },
+      "areas": { "web": "web", "db": "db" }
+    },
+    "projects": { "ignore": [], "requiredFor": ["workPackage"] },
+    "sections": ["Spec", "Design", "Plan", "Handoff"]
+  },
+  "limits": {
+    "outputChars": 4000,
+    "outputLines": 80,
+    "listItems": 30,
+    "fileBytes": 200000,
+    "maxWaitSec": 20,
+    "fullRefreshHours": 24
+  },
+  "folders": { "out": ".build/devflow" }
+}
