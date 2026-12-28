@@ -251,7 +251,9 @@ describe("readChecked, when the file changes while it is opened or read", () => 
     }, 30000)`;
     let child: ReturnType<typeof spawn> | null = null;
     swap.run = () => {
-      rmSync(path);
+      // Moved, not removed: Linux can give the number of a removed file to the pipe made next,
+      // which then passes for the file that was checked.
+      renameSync(path, join(s.home, "old"));
       execFileSync("mkfifo", [path]);
       child = spawn(process.execPath, ["-e", writer, marker, join(dir, "a.md")], {
         stdio: "ignore",
