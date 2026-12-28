@@ -225,6 +225,26 @@ export async function readyRequest(p: Project, files: Record<string, string> = {
   await p.git("switch", "-q", "main");
 }
 
+/**
+ * A program of the test's own, first on PATH: `body` runs before the real `name`, which it can
+ * call as "$REAL". Returns the variables for the run.
+ */
+export async function wrapper(
+  p: Pick<Project, "env">,
+  name: string,
+  body: string[],
+): Promise<{ PATH: string }> {
+  const found = await exec("bash", ["-c", `command -v ${name}`], tmpdir(), {
+    ...process.env,
+    PATH: p.env.PATH,
+  });
+  const real = found.out.trim();
+  if (real === "") throw new Error(`there is no ${name} to wrap`);
+  const dir = temp();
+  script(join(dir, name), [`REAL=${quoted(real)}`, ...body, 'exec "$REAL" "$@"']);
+  return { PATH: `${dir}:${p.env.PATH}` };
+}
+
 const temps: string[] = [];
 const fakes: FakeLinear[] = [];
 function temp(): string {

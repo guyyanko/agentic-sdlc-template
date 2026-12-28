@@ -369,10 +369,16 @@ async function baseRef(ctx: Ctx): Promise<string> {
 const shortName = (ref: string) => ref.replace(/^refs\/(?:heads|remotes)\//, "");
 
 /** Git is asked, not `log`: a request taken over from another computer has no such lines there. */
-async function onBranch(ctx: Ctx, r: Request, merged: string[], reasons: string[]): Promise<void> {
+async function onBranch(
+  ctx: Ctx,
+  r: Request,
+  tip: string,
+  merged: string[],
+  reasons: string[],
+): Promise<void> {
   if (merged.length === 0) return;
   const base = await baseRef(ctx);
-  const range = `${base}..refs/heads/build/${r.id}`;
+  const range = `${base}..${tip}`;
   const list = await gitRead(ctx, "rev-list", "--format=%s", range);
   if (list.code !== 0) {
     reasons.push(`git cannot list the commits of build/${r.id} beyond ${shortName(base)}`);
@@ -446,12 +452,13 @@ async function cleanMerge(ctx: Ctx, merge: string, first: string, second: string
 type Since = { merged: boolean; lockfile: boolean };
 
 /**
- * The commit that was checked must be HEAD, or HEAD must follow from it by clean merges of main
+ * The commit that was checked must be `head`, or `head` must follow from it by clean merges of main
  * only, which request.sh makes itself.
  */
 async function sinceChecked(
   ctx: Ctx,
   found: Checked,
+  head: string,
   base: string,
   reasons: string[],
 ): Promise<Since> {
@@ -465,7 +472,6 @@ async function sinceChecked(
   };
   const known = await gitRead(ctx, "rev-parse", "-q", "--verify", `${sha}^{commit}`);
   if (known.code !== 0) return refuse(`${name} checked ${short(sha)}, which git does not know`);
-  const head = (await gitRead(ctx, "rev-parse", "-q", "--verify", "HEAD")).out.trim();
   if (head === sha) return since;
   const notInHead = `${name} checked ${short(sha)}, which is not in HEAD`;
   /** Whether git says that `to` holds nothing that `from` lacks. */
@@ -536,6 +542,12 @@ async function missing(ctx: Ctx, r: Request, milestone: string | undefined) {
   const branch = (await gitRead(ctx, "symbolic-ref", "-q", "HEAD")).out.trim();
   const checkedOut = branch === `refs/heads/build/${r.id}`;
   if (!checkedOut) reasons.push(`build/${r.id} is not checked out`);
+  // Read once: every check looks at this commit, and request.sh gets this one to publish.
+  const head = checkedOut
+    ? (await gitRead(ctx, "rev-parse", "-q", "--verify", "HEAD")).out.trim()
+    : "";
+  if (checkedOut && head === "") throw new Failure("git cannot read HEAD");
+  const tip = checkedOut ? head : `refs/heads/build/${r.id}`;
   const status = await gitRead(ctx, "status", "--porcelain");
   if (status.code !== 0) throw new Failure(`git status failed: ${clean(status.err.trim(), 120)}`);
   if (status.out.trim() !== "") reasons.push("there is uncommitted work");
@@ -548,7 +560,7 @@ async function missing(ctx: Ctx, r: Request, milestone: string | undefined) {
   if (!SIZES.includes(r.size)) reasons.push("meta has no known size");
   else if (r.size === "large") checked = gate(r, milestone as string, log, reasons);
   else {
-    await onBranch(ctx, r, tasks(r, reasons), reasons);
+    await onBranch(ctx, r, tip, tasks(r, reasons), reasons);
     checked = verify(r, log, reasons);
   }
   const since: Since = { merged: false, lockfile: false };
@@ -556,7 +568,7 @@ async function missing(ctx: Ctx, r: Request, milestone: string | undefined) {
   if (checkedOut && checked.length > 0) {
     const base = await baseRef(ctx);
     for (const found of checked) {
-      const one = await sinceChecked(ctx, found, base, reasons);
+      const one = await sinceChecked(ctx, found, head, base, reasons);
       since.merged ||= one.merged;
       since.lockfile ||= one.lockfile;
     }
@@ -564,7 +576,7 @@ async function missing(ctx: Ctx, r: Request, milestone: string | undefined) {
   walk(r, reasons);
   reviews(r, log, reasons);
   const text = body(r, reasons);
-  return { reasons, text, since };
+  return { reasons, head, text, since };
 }
 
 function noteWaiting(ctx: Ctx, r: Request): void {
@@ -607,19 +619,25 @@ async function noteShared(ctx: Ctx, id: string): Promise<void> {
  * request.sh checks for minutes before gh reads the file, so it gets a copy of the checked text,
  * in a new folder that only this user can enter.
  */
-async function pullRequest(ctx: Ctx, id: string, title: string, text: string) {
+async function pullRequest(ctx: Ctx, id: string, title: string, text: string, head: string) {
   const dir = mkdtempSync(join(tmpdir(), "devflow-pr-"));
   try {
     const file = join(dir, "pr.md");
     writeFileSync(file, text, { mode: 0o600, flag: "wx" });
-    return await step(ctx, "pr", id, "--title", title, "--body-file", file);
+    return await step(ctx, "pr", id, "--title", title, "--body-file", file, "--commit", head);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-async function open(ctx: Ctx, r: Request, title: string, text: string): Promise<string> {
-  const result = await pullRequest(ctx, r.id, title, text);
+async function open(
+  ctx: Ctx,
+  r: Request,
+  title: string,
+  text: string,
+  head: string,
+): Promise<string> {
+  const result = await pullRequest(ctx, r.id, title, text, head);
   if (!result.ok) {
     if (result.word === "NO_REMOTE") {
       throw new Failure(
@@ -674,7 +692,7 @@ export const command: Command = {
     if ((r.size === "small" || r.size === "medium") && asked.milestone !== undefined) {
       throw new UsageError("--milestone is for a large request");
     }
-    const { reasons, text, since } = await missing(ctx, r, asked.milestone);
+    const { reasons, head, text, since } = await missing(ctx, r, asked.milestone);
     const [first] = reasons;
     if (first !== undefined) throw new Refusal(`${r.id} is not ready: ${first}`, reasons);
     if (since.merged) {
@@ -684,7 +702,7 @@ export const command: Command = {
     noteWaiting(ctx, r);
     if (asked.title === undefined) return ok(ctx, r.id, "is ready to publish");
     await noteShared(ctx, r.id);
-    const url = await open(ctx, r, asked.title, text);
+    const url = await open(ctx, r, asked.title, text, head);
     const moved = r.issue === null ? "" : await review(ctx, r.issue, url);
     ok(ctx, r.id, `pull request ${url}${moved}`);
   },

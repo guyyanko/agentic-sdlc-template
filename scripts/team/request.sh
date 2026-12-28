@@ -29,8 +29,11 @@ Usage: request.sh <command> ...
                                            A conflict on pnpm-lock.yaml alone is solved here; other conflicts are
                                            listed. --from: land a branch, made from build/<id>, where a developer ran
                                            `git merge origin/main` and solved the conflict
-  pr <id> --title "<title>" --body-file <file>
-                                           merge origin/main if needed, check, push build/<id> only, open or update the PR
+  pr <id> --title "<title>" --body-file <file> [--commit <full commit id>]
+                                           merge origin/main if needed, check, push build/<id> only, open or update the PR.
+                                           --commit: push that commit, or the checked merge of origin/main on it, and
+                                           nothing else; refused (origin_ahead) when origin's build/<id> has commits it
+                                           lacks, and (branch_moved, dirty) when the checkout is not that any more
   push <id>                                push build/<id> as it is (before a hand-over)
   claim <id> <name> [--release]            take, or give back, a team-wide claim such as db-schema (branch
                                            claim/<name> on origin; one holder at a time)
@@ -332,6 +335,20 @@ push_note() { # id rc -> the stderr note for a best-effort push that did not hap
   esac
 }
 
+# push_commit <id> <sha>: push that commit, whatever the branch holds by now, with no force and no lease: git
+# refuses when origin's build/<id> has moved on. Returns 0 pushed, 1 failed. On success last-push holds <sha>.
+push_commit() {
+  local id=$1 sha=$2 d=""
+  if dry; then
+    echo "DRY-RUN git push origin $sha:refs/heads/build/$id"
+    return 0
+  fi
+  git push origin "$sha:refs/heads/build/$id" >&2 || return 1
+  d=$(push_dir "$id")
+  if [ -d "$d" ]; then echo "$sha" > "$d/last-push"; fi
+  return 0
+}
+
 # ---- new ----
 cmd_new() {
   local slug=${1:-} kind=feat size=small id="" branch="" dir="" base="" today="" out="" rc=0
@@ -598,14 +615,22 @@ follow_remote() { # id -> 0 fine (fast-forwarded when origin's build/<id> only a
   return 1
 }
 MERGE_STATE=""
-merge_main() { # id -> 0 (MERGE_STATE up_to_date|merged), 1 conflict (CONFLICT_FILE lines printed, tree as before)
-  local id=$1 files="" logl="" f=""
+# Returns 0 (MERGE_STATE up_to_date|merged), 1 conflict (CONFLICT_FILE lines printed, tree as before), 2 git did not
+# start the merge (git's own words on stderr, nothing touched).
+merge_main() { # id
+  local id=$1 files="" logl="" f="" why=""
   MERGE_STATE=up_to_date
   git merge-base --is-ancestor refs/remotes/origin/main HEAD && return 0
-  if git merge -q --no-edit refs/remotes/origin/main >/dev/null 2>&1; then
+  if why=$(git merge -q --no-edit refs/remotes/origin/main 2>&1); then
     MERGE_STATE=merged
     log_event "$id" "merged origin/main $(git rev-parse refs/remotes/origin/main)"
     return 0
+  fi
+  # No merge under way: an edit made meanwhile is in its way, say. There is nothing to undo, so nothing is reset.
+  if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    printf '%s\n' "$why" | head -4 >&2
+    log_event "$id" "git did not merge origin/main"
+    return 2
   fi
   files=$(git -c core.quotePath=false diff --name-only --diff-filter=U)
   if [ "$files" = "pnpm-lock.yaml" ]; then
@@ -632,17 +657,61 @@ EOF
   log_event "$id" "merge of origin/main conflicted"
   return 1
 }
+merge_refused() { # id -> exits: what to say when merge_main returned 2
+  if dirty; then
+    res "$1 REFUSED dirty"
+    err "origin/main was not merged: there is uncommitted work. Nothing was reset. Commit or remove it, then run again."
+  else
+    res "$1 FAILED merge"
+    err "origin/main was not merged; git says why above. Nothing was reset."
+  fi
+  exit 1
+}
+# Whether <merge> holds what git itself makes of its two parents; only pnpm-lock.yaml may differ, or be in conflict.
+# The same rule as cleanMerge in scripts/devflow/flow/publish.ts. 1 also when git cannot say.
+clean_merge() { # merge first second
+  local made="" differs="" rc=0
+  made=$(git --no-replace-objects -c core.quotePath=false merge-tree --write-tree "$2" "$3") || rc=$?
+  [ "$rc" -le 1 ] || return 1
+  # With a conflict (1) git lists the files after the tree, up to the first empty line.
+  if [ "$rc" = 1 ]; then
+    printf '%s\n' "$made" | awk -F'\t' 'NR>1 { if ($0 == "") exit; if ($2 != "pnpm-lock.yaml") other=1 } END { exit other }' || return 1
+  fi
+  differs=$(git --no-replace-objects diff-tree -r --name-only --no-renames --ignore-submodules=none \
+    "$(printf '%s\n' "$made" | head -1)" "$1^{tree}") || return 1
+  [ -z "$differs" ] || [ "$differs" = pnpm-lock.yaml ]
+}
 # The check after a merge: skipped on a recorded tree, recorded on a pass. 0 pass, 1 fail.
-check_tree() { # id logfile label
-  local tree=""
-  tree=$(git rev-parse "HEAD^{tree}")
+# With <commit>, its tree is what is recorded, and only while the checkout still is that commit.
+check_tree() { # id logfile label [commit]
+  local tree="" commit=${4:-}
+  tree=$(git rev-parse "${commit:-HEAD}^{tree}")
   if tree_checked "$1" "$tree"; then
     log_event "$1" "$3 check_skipped $tree"
     return 0
   fi
   run_check "$2" || return 1
+  if [ -n "$commit" ] && ! still_at "$1" "$commit"; then return 0; fi
   record_tree "$1" "$tree" "$3"
   return 0
+}
+still_at() { # id sha -> 0 when build/<id> is checked out, at <sha>, with nothing uncommitted
+  [ "$(cur_branch)" = "build/$1" ] && [ "$(git rev-parse HEAD)" = "$2" ] && ! dirty
+}
+# After a failed check: build/<id> goes back to <pre> only while it still is <checked>, so that a commit made during
+# the check is never thrown away. <how> is --hard, or --keep to leave an uncommitted edit too.
+undo_merge() { # id pre checked how -> 1 when the branch stays as it is, and stderr says so
+  if [ "$(cur_branch)" = "build/$1" ] && [ "$(git rev-parse HEAD)" = "$3" ]; then
+    [ "$2" = "$3" ] && return 0
+    git reset "$4" -q "$2" && return 0
+  fi
+  err "build/$1 changed during the check, so it was left as it is and nothing was thrown away."
+  return 1
+}
+branch_moved() { # id -> exits
+  res "$1 REFUSED branch_moved"
+  err "build/$1 is not what was judged any more; nothing was pushed. Check it (publish --check; after a change, Verify again), then publish again."
+  exit 1
 }
 on_request_branch_clean() { # id -> exits with a RESULT unless on build/<id>, clean, with an origin
   if [ "$(cur_branch)" != "build/$1" ]; then res "$1 REFUSED not_on_request_branch"; exit 1; fi
@@ -652,7 +721,7 @@ on_request_branch_clean() { # id -> exits with a RESULT unless on build/<id>, cl
 
 # ---- sync ----
 cmd_sync() {
-  local id=${1:-} from="" dir="" pre="" logf="" rc=0 head=""
+  local id=${1:-} from="" dir="" pre="" logf="" rc=0 head="" checked=""
   [ -n "$id" ] || { usage >&2; exit 2; }
   need_id "$id"
   shift
@@ -691,12 +760,19 @@ cmd_sync() {
     MERGE_STATE=merged
     log_event "$id" "sync from $from $(git rev-parse HEAD)"
   else
-    if ! merge_main "$id"; then res "$id CONFLICT"; exit 1; fi
+    rc=0
+    merge_main "$id" || rc=$?
+    [ "$rc" != 2 ] || merge_refused "$id"
+    if [ "$rc" != 0 ]; then res "$id CONFLICT"; exit 1; fi
   fi
   if [ "$MERGE_STATE" = merged ]; then
+    checked=$(git rev-parse HEAD)
     if ! check_tree "$id" "$logf" sync; then
-      git reset --hard -q "$pre"
-      log_event "$id" "sync check_failed, reset to $pre"
+      if undo_merge "$id" "$pre" "$checked" --hard; then
+        log_event "$id" "sync check_failed, reset to $pre"
+      else
+        log_event "$id" "sync check_failed, branch left as it is"
+      fi
       res "$id CHECK_FAILED $logf"
       exit 1
     fi
@@ -718,6 +794,7 @@ cmd_sync() {
 # ---- pr ----
 cmd_pr() {
   local id=${1:-} title="" body="" rb="" dir="" logf="" pre="" rc=0 view="" pstate="" url=""
+  local commit="" pinned=0 mainsha="" head="" how=--hard
   [ -n "$id" ] || { usage >&2; exit 2; }
   need_id "$id"
   shift
@@ -725,9 +802,15 @@ cmd_pr() {
     case "$1" in
       --title) [ $# -ge 2 ] || { usage >&2; exit 2; }; title=$2; shift 2 ;;
       --body-file) [ $# -ge 2 ] || { usage >&2; exit 2; }; body=$2; shift 2 ;;
+      --commit) [ $# -ge 2 ] || { usage >&2; exit 2; }; commit=$2; pinned=1; shift 2 ;;
       *) usage >&2; exit 2 ;;
     esac
   done
+  if [ "$pinned" = 1 ]; then
+    if ! [[ "$commit" =~ ^[0-9a-fA-F]{40}$ ]]; then err "--commit takes a full commit id: 40 hex digits."; exit 2; fi
+    commit=$(printf '%s' "$commit" | tr 'A-F' 'a-f')
+    how=--keep
+  fi
   if ! [[ "$title" =~ $TITLE_RE ]]; then
     err "The title must look like 'feat(scope): what changed' (types: feat fix docs refactor test chore perf build ci)."
     exit 2
@@ -737,24 +820,57 @@ cmd_pr() {
   on_request_branch_clean "$id"
   if ! acquire_lock; then res "$id LOCK_TIMEOUT"; exit 1; fi
   dir=$(push_dir "$id")
+  if [ "$pinned" = 1 ]; then
+    # The state may have changed since it was judged, also while we waited for the lock.
+    if [ "$(cur_branch)" != "$rb" ]; then res "$id REFUSED not_on_request_branch"; exit 1; fi
+    if dirty; then res "$id REFUSED dirty"; exit 1; fi
+    [ "$(git rev-parse HEAD)" = "$commit" ] || branch_moved "$id"
+  fi
   fetch_remote "$id" 1 || { res "$id FETCH_FAILED"; exit 1; }
   # Before the heavy check: find out now whether we could push at all.
-  if ! follow_remote "$id"; then
+  if [ "$pinned" = 1 ]; then
+    # Origin's copy must add nothing to the judged commit: what it adds was not looked at.
+    if [ -n "$RSHA" ] && ! git merge-base --is-ancestor "$RSHA" "$commit" 2>/dev/null; then
+      res "$id REFUSED origin_ahead"
+      err "origin's $rb has new commits. Run: request.sh sync $id, then publish again."
+      exit 1
+    fi
+    mainsha=$(git rev-parse refs/remotes/origin/main)
+  elif ! follow_remote "$id"; then
     res "$id REMOTE_DIVERGED"
     err "The remote branch $rb has commits this checkout did not push. Fetch it and look before pushing."
     exit 1
   fi
   pre=$(git rev-parse HEAD)
-  if ! merge_main "$id"; then res "$id CONFLICT"; exit 1; fi
+  merge_main "$id" || rc=$?
+  [ "$rc" != 2 ] || merge_refused "$id"
+  if [ "$rc" != 0 ]; then res "$id CONFLICT"; exit 1; fi
+  head=$(git rev-parse HEAD)
+  if [ "$pinned" = 1 ]; then
+    # What is published is fixed here: the judged commit, or one merge of the fetched main on top of it.
+    if [ "$MERGE_STATE" = up_to_date ]; then
+      head=$commit
+    elif [ "$(git rev-parse "$head^@")" != "$commit"$'\n'"$mainsha" ] \
+      || ! clean_merge "$head" "$commit" "$mainsha"; then
+      # Also what another session staged while the lockfile was rebuilt: nobody looked at it.
+      branch_moved "$id"
+    fi
+    still_at "$id" "$head" || branch_moved "$id"
+  fi
   logf="$dir/logs/pr.log"
-  if ! check_tree "$id" "$logf" pr; then
+  if ! check_tree "$id" "$logf" pr ${commit:+"$head"}; then
     # Like sync: a failed check leaves build/<id> as it was before this command's merge.
-    [ "$(git rev-parse HEAD)" = "$pre" ] || git reset --hard -q "$pre"
+    undo_merge "$id" "$pre" "$head" "$how" || true
     res "$id CHECK_FAILED $logf"
     exit 1
   fi
   rc=0
-  push_branch "$id" || rc=$?
+  if [ "$pinned" = 1 ]; then
+    still_at "$id" "$head" || branch_moved "$id"
+    push_commit "$id" "$head" || rc=$?
+  else
+    push_branch "$id" || rc=$?
+  fi
   case "$rc" in
     0) ;;
     2) res "$id REMOTE_DIVERGED"; exit 1 ;;

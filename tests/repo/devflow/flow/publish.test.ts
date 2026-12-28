@@ -23,6 +23,7 @@ import {
   readyRequest,
   type Sandbox,
   sandbox,
+  wrapper,
 } from "./helpers.ts";
 
 vi.setConfig({ testTimeout: 180_000 });
@@ -988,11 +989,10 @@ describe("publish --check: the whole-request reviews", () => {
 });
 
 describe("publish: the text that GitHub gets", () => {
-  const bodyFile = (s: Sandbox) =>
-    s
-      .requestCalls()
-      .find((c) => c[0] === "pr")
-      ?.at(-1) as string;
+  const bodyFile = (s: Sandbox) => {
+    const call = s.requestCalls().find((c) => c[0] === "pr") ?? [];
+    return call[call.indexOf("--body-file") + 1] as string;
+  };
 
   it.each([
     ["a step that worked", { out: `RESULT ${DEMO} PR_OPEN ${PR_URL}\n` }, 0],
@@ -1113,9 +1113,11 @@ describe("publish: what it asks of request.sh", () => {
     const s = await project();
     const run = await s.run(PUBLISH);
     expect(run).toEqual({ code: 0, out: `${PR_OK}\n`, err: "" });
+    const file = expect.stringMatching(/\/pr\.md$/);
+    const tip = await s.git("rev-parse", "HEAD");
     expect(s.requestCalls()).toEqual([
       ["overlap", DEMO],
-      ["pr", DEMO, "--title", TITLE_TEXT, "--body-file", expect.stringMatching(/\/pr\.md$/)],
+      ["pr", DEMO, "--title", TITLE_TEXT, "--body-file", file, "--commit", tip],
     ]);
   });
 
@@ -2275,6 +2277,233 @@ describe("publish --check: more forms of a later fail", () => {
         `e.g. ${label}: ${bad}`,
       ].join("\n");
       await expectReady(await written(text), [...args]);
+    });
+  });
+});
+
+describe("publish: the pull request gets the commit that was judged", () => {
+  const BRANCH = `refs/heads/build/${DEMO}`;
+  const head = (s: Sandbox) => s.git("rev-parse", "HEAD");
+  const remote = (s: Sandbox) => s.git("ls-remote", "origin", BRANCH);
+
+  async function ready() {
+    const s = await sandbox();
+    await readyRequest(s, { issue: "" });
+    await s.git("switch", "-q", `build/${DEMO}`);
+    const count = join(s.home, "checks");
+    const env = { TEAM_CHECK_CMD: `echo run >> '${count}'` };
+    return { s, env, checked: () => existsSync(count) };
+  }
+
+  /** A commit on origin's copy of the branch that this checkout does not have. */
+  async function onGitHub(s: Sandbox, files: Record<string, string>) {
+    const was = await head(s);
+    put(s.cwd, files);
+    await s.git("add", "-A");
+    await s.git("commit", "-q", "-m", "feat: on GitHub");
+    await s.git("push", "-q", "origin", `HEAD:${BRANCH}`);
+    await s.git("reset", "-q", "--hard", was);
+  }
+
+  /** GitHub's "Update branch": a merge of the newer main on origin's copy, with `extra` in it. */
+  async function updateBranch(s: Sandbox, extra: Record<string, string> = {}) {
+    const was = await head(s);
+    await s.git("switch", "-q", "main");
+    put(s.cwd, { "b.txt": "theirs\n" });
+    await s.git("add", "b.txt");
+    await s.git("commit", "-q", "-m", "feat: theirs");
+    await s.git("push", "-q", "origin", "main");
+    await s.git("switch", "-q", `build/${DEMO}`);
+    await s.git("merge", "-q", "--no-ff", "--no-commit", "main");
+    put(s.cwd, extra);
+    await s.git("add", "-A");
+    await s.git("commit", "-q", "-m", "Merge branch main");
+    await s.git("push", "-q", "origin", `HEAD:${BRANCH}`);
+    await s.git("reset", "-q", "--hard", was);
+  }
+
+  /** `publish` refused with origin_ahead, and neither side moved; then `sync`. */
+  async function refusedThenSync(s: Sandbox, env: Record<string, string>, checked: () => boolean) {
+    const before = { local: await head(s), origin: await remote(s) };
+    const run = await s.run(PUBLISH, { env });
+    expect(run.out, run.err).toBe("REFUSED origin_ahead\n");
+    expect(run.err).toContain(`request.sh sync ${DEMO}, then publish again.\n`);
+    expect({ local: await head(s), origin: await remote(s) }).toEqual(before);
+    expect(checked()).toBe(false);
+    expect(s.ghCalls()).toBe("");
+    const synced = await s.team("sync", DEMO);
+    expect(synced.code, synced.out + synced.err).toBe(0);
+    return before;
+  }
+
+  it("refuses when origin has a commit more, and after sync asks for Verify (probe 1)", async () => {
+    const { s, env, checked } = await ready();
+    await onGitHub(s, { "extra.txt": "x\n" });
+    const before = await refusedThenSync(s, env, checked);
+    const again = await s.run(CHECK);
+    expect(again.err).toContain(`was made after verify.md checked ${before.local.slice(0, 12)}`);
+  });
+
+  it("works after sync without a new Verify after a clean Update branch", async () => {
+    const { s, env, checked } = await ready();
+    await updateBranch(s);
+    await refusedThenSync(s, env, checked);
+    const run = await s.run(PUBLISH);
+    expect(run.out, run.err).toBe(`${PR_OK}\n`);
+    expect(run.err).toContain("note: main was merged in after Verify and only the check ran on it");
+  });
+
+  it("wants Verify again after sync when Update branch also added a file", async () => {
+    const { s, env, checked } = await ready();
+    await updateBranch(s, { "extra.txt": "x\n" });
+    await refusedThenSync(s, env, checked);
+    const run = await s.run(PUBLISH);
+    expect(run.code).toBe(1);
+    expect(run.err).toContain("holds more than a clean merge of main: run Verify again");
+    expect(s.ghCalls()).toBe("");
+  });
+
+  it("publishes the checked merge when main moved and origin's branch did not", async () => {
+    const { s } = await ready();
+    const judged = await head(s);
+    await updateBranch(s);
+    // Only main moved: origin's branch goes back to what this checkout pushed.
+    await s.git("push", "-q", "--force", "origin", `${judged}:${BRANCH}`);
+    const run = await s.run(PUBLISH);
+    expect(run.out, run.err).toBe(`${PR_OK}\n`);
+    expect(await s.git("rev-parse", "HEAD^1")).toBe(judged);
+    expect(await remote(s)).toContain(await head(s));
+  });
+
+  it("leaves origin its commit when both sides have one, and sync says REMOTE_DIVERGED", async () => {
+    const { s, env } = await ready();
+    await onGitHub(s, { "extra.txt": "x\n" });
+    await s.git("commit", "-q", "--allow-empty", "-m", "feat: ours");
+    await verifyHead(s);
+    const origin = await remote(s);
+    const run = await s.run(PUBLISH, { env });
+    expect(run.out, run.err).toBe("REFUSED origin_ahead\n");
+    const synced = await s.team("sync", DEMO);
+    expect(synced.out, synced.err).toContain(`RESULT ${DEMO} REMOTE_DIVERGED`);
+    expect(await remote(s)).toBe(origin);
+  });
+
+  it("pushes nothing when a commit is made during the check, and keeps it (probe 2)", async () => {
+    const { s } = await ready();
+    const origin = await remote(s);
+    const env = { TEAM_CHECK_CMD: "git commit -q --allow-empty -m 'feat: during the check'" };
+    const run = await s.run(PUBLISH, { env });
+    expect(run.out, run.err).toBe("REFUSED branch_moved\n");
+    expect(run.err).toContain("nothing was pushed");
+    expect(await s.git("log", "-1", "--format=%s")).toBe("feat: during the check");
+    expect(await remote(s)).toBe(origin);
+    expect(s.ghCalls()).not.toContain("pr create");
+    const again = await s.run(CHECK);
+    expect(again.err).toContain("was made after verify.md checked");
+  });
+
+  it.each([
+    ["during overlap", "fetch -q --prune origin"],
+    ["while publish is still judging", "rev-list --format=%s"],
+  ])("hands over the judged commit: a commit made %s is refused", async (_, during) => {
+    const { s, env, checked } = await ready();
+    const origin = await remote(s);
+    const mark = join(s.home, "committed");
+    const path = await wrapper(s, "git", [
+      `if [[ "$*" == *'${during}'* ]] && [ ! -e '${mark}' ]; then`,
+      `  : > '${mark}'; "$REAL" commit -q --allow-empty -m 'feat: meanwhile'`,
+      "fi",
+    ]);
+    const run = await s.run(PUBLISH, { env: { ...env, ...path } });
+    expect(run.out, run.err).toBe("REFUSED branch_moved\n");
+    expect(checked()).toBe(false);
+    expect(await s.git("log", "-1", "--format=%s")).toBe("feat: meanwhile");
+    expect(await remote(s)).toBe(origin);
+    expect(s.ghCalls()).not.toContain("pr create");
+  });
+
+  it("looks for the task commits up to the HEAD it read, not up to the branch", async () => {
+    const two = BOARD(ROW("T1", "merged"), ROW("T2", "merged"));
+    const s = await project({ "board.md": two });
+    const mark = join(s.home, "committed");
+    const path = await wrapper(s, "git", [
+      `if [[ "$*" == *'rev-list --format=%s'* ]] && [ ! -e '${mark}' ]; then`,
+      `  : > '${mark}'; "$REAL" commit -q --allow-empty -m 'feat: b [T2]'`,
+      "fi",
+    ]);
+    const run = await s.run(CHECK, { env: path });
+    expect(existsSync(mark)).toBe(true);
+    expect(run.err).toContain(`no commit on build/${DEMO} ends in [T2]`);
+    expect(run.code).toBe(1);
+  });
+
+  it("fails, and hands nothing over, when git cannot read HEAD", async () => {
+    const { s } = await ready();
+    const path = await wrapper(s, "git", ['[[ "$*" == *"rev-parse -q --verify HEAD" ]] && exit 1']);
+    const run = await s.run(PUBLISH, { env: path });
+    expect(run.out, run.err).toBe("FAILED git cannot read HEAD\n");
+    expect(s.ghCalls()).toBe("");
+  });
+
+  describe("a large request, second milestone", () => {
+    async function second(pushed: boolean) {
+      const s = await sandbox();
+      await s.team("new", "demo", "--size", "large");
+      const gate = async (m: number) =>
+        put(s.request(DEMO), {
+          [`gate-M${m}-result-r1.md`]: `Gate M${m}: pass\n${COMMIT(await head(s))}`,
+          "pr.md": PR(),
+        });
+      put(s.cwd, { "a.txt": "a\n" });
+      await s.git("add", "a.txt");
+      await s.git("commit", "-q", "-m", "feat(web): add a [T1]");
+      await gate(1);
+      const first = await s.run([...PUBLISH, "--milestone", "M1"]);
+      expect(first.out, first.err).toBe(`${PR_OK}\n`);
+      const old = await head(s);
+      // The squash merge of the pull request, as GitHub makes it.
+      await s.git("switch", "-q", "main");
+      await s.git("merge", "-q", "--squash", `build/${DEMO}`);
+      await s.git("commit", "-q", "-m", "feat: milestone one");
+      await s.git("push", "-q", "origin", "main");
+      await s.git("switch", "-q", `build/${DEMO}`);
+      s.prView("MERGED", old);
+      expect((await s.team("next", DEMO)).out).toContain("NEXT_READY");
+
+      await s.git("switch", "-q", "-c", "task-b");
+      put(s.cwd, { "b.txt": "b\n" });
+      await s.git("add", "b.txt");
+      await s.git("commit", "-q", "-m", "feat: b");
+      await s.git("switch", "-q", `build/${DEMO}`);
+      const hook = join(s.origin, "hooks", "pre-receive");
+      if (!pushed) put(s.origin, { "hooks/pre-receive": "#!/bin/sh\nexit 1\n" });
+      if (!pushed) chmodSync(hook, 0o755);
+      const merged = await s.team("integrate", DEMO, "T2", "task-b", "feat: b");
+      expect(merged.out, merged.err).toContain("MERGED");
+      rmSync(hook, { force: true });
+      expect((await remote(s)).startsWith(pushed ? await head(s) : old)).toBe(true);
+      await gate(2);
+      return { s, old, args: [...PUBLISH, "--milestone", "M2"] };
+    }
+
+    it("publishes the judged commit when integrate had pushed", async () => {
+      const { s, args } = await second(true);
+      const judged = await head(s);
+      const run = await s.run(args);
+      expect(run.out, run.err).toBe(`${PR_OK}\n`);
+      expect(await remote(s)).toContain(judged);
+    });
+
+    it("refuses when that push had failed, and works after sync", async () => {
+      const { s, old, args } = await second(false);
+      const run = await s.run(args);
+      expect(run.out, run.err).toBe("REFUSED origin_ahead\n");
+      expect(await remote(s)).toContain(old);
+      const synced = await s.team("sync", DEMO);
+      expect(synced.code, synced.out + synced.err).toBe(0);
+      const again = await s.run(args);
+      expect(again.out, again.err).toBe(`${PR_OK}\n`);
+      expect(await remote(s)).toContain(await head(s));
     });
   });
 });

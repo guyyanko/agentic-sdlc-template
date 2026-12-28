@@ -773,6 +773,11 @@ describe("what a coordinator that reads by section still gets", () => {
       ["ORCHESTRATE.md", "4", "with no review yet, a plain `SendMessage`"],
       ["ORCHESTRATE.md", "5", "It opens only for the gate's `Commit:`"],
       ["docs/process/protocol.md", "8", 'with "sync" in its title'],
+      ["docs/process/protocol.md", "9", "request.sh pr --commit <the commit it judged>"],
+      ["docs/process/protocol.md", "9", "push exactly that"],
+      ["docs/process/protocol.md", "9", "`REFUSED origin_ahead`"],
+      ["docs/process/protocol.md", "9", "`request.sh sync <id>`, then publish again"],
+      ["docs/process/protocol.md", "9", "`pr --commit <checked tip>`"],
     ];
     for (const [doc, section, words] of wanted) {
       expect(part(doc, section), `${doc} ${section}`).toContain(words);
