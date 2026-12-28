@@ -3,25 +3,26 @@
 // Run with Node 24: node scripts/devflow/cli.ts --help
 import { command as check } from "./commands/check.ts";
 import { command as install } from "./commands/install.ts";
-import { type Command, createContext, type Io } from "./core/context.ts";
+import { type Command, type Ctx, createContext, type Io } from "./core/context.ts";
 import { knownKeys } from "./core/key.ts";
-import { answer, Refusal, redact, UsageError } from "./core/output.ts";
-import { command as board } from "./linear/commands/board.ts";
-import { command as claim } from "./linear/commands/claim.ts";
-import { command as comment } from "./linear/commands/comment.ts";
-import { command as doc } from "./linear/commands/doc.ts";
-import { command as find } from "./linear/commands/find.ts";
-import { command as create } from "./linear/commands/new.ts";
-import { command as next } from "./linear/commands/next.ts";
-import { command as project } from "./linear/commands/project.ts";
-import { command as set } from "./linear/commands/set.ts";
-import { command as setup } from "./linear/commands/setup.ts";
-import { command as show } from "./linear/commands/show.ts";
+import { answer, redact } from "./core/output.ts";
+import { command as finish } from "./flow/finish.ts";
+import { answerOf, reachedLinear } from "./flow/linear.ts";
+import { command as look } from "./flow/look.ts";
+import { command as publish } from "./flow/publish.ts";
+import { command as start } from "./flow/start.ts";
+import { command as status } from "./flow/status.ts";
+import { LINEAR_COMMANDS } from "./linear/commands/index.ts";
 import { flushQueue } from "./linear/queue.ts";
 
 export type { Io };
 
-export const HELP = `devflow: the project board for agents, in short answers
+export const HELP = `devflow: a request from start to finish, and the project board, in short answers
+  devflow look [ID]             can I start here; with ID: what others change too
+  devflow start SLUG --kind K --size S [--issue ID --area A,B]
+  devflow status [ID]           open requests, what waits for the person, the backlog
+  devflow publish ID --title T  check that it is ready, then open the pull request
+  devflow finish ID             after the merge: close it and move its follow-ups
   devflow check                 is the key there, does Linear answer, who am I
   devflow linear <command>      read and change the Linear board
   devflow install DIR           copy this tool into a project, or update it there
@@ -37,7 +38,7 @@ export const LINEAR_HELP = `devflow linear <command>        (text always comes f
   new "TITLE" --type T [--parent ID] [--project P] [--milestone M] [--priority P] [--body FILE]
       [--kind K] [--size S] [--area A,B] [--label L] [--blocked-by ID]
   set ID [state="..."] [+label] [-label] [blocked-by=ID] [assignee=me|none]
-      [body=FILE | section=FILE]
+      [body=FILE | section=FILE] [from=STATE,...]
   comment ID FILE
   doc get|put PROJECT|ID "TITLE" FILE
   project create "NAME" [--body FILE]
@@ -48,21 +49,13 @@ export const LINEAR_HELP = `devflow linear <command>        (text always comes f
   setup [--check]               create missing labels; never rename or remove`;
 
 const TOP = new Map<string, Command>([
+  ["look", look],
+  ["start", start],
+  ["status", status],
+  ["publish", publish],
+  ["finish", finish],
   ["check", check],
   ["install", install],
-]);
-const LINEAR = new Map<string, Command>([
-  ["board", board],
-  ["next", next],
-  ["show", show],
-  ["find", find],
-  ["claim", claim],
-  ["new", create],
-  ["set", set],
-  ["comment", comment],
-  ["doc", doc],
-  ["project", project],
-  ["setup", setup],
 ]);
 
 const hideKeys = (line: string, keys: Iterable<string>) =>
@@ -92,7 +85,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     print(help, safe.out);
     return 0;
   }
-  const command = name === undefined ? undefined : (inLinear ? LINEAR : TOP).get(name);
+  const command = name === undefined ? undefined : (inLinear ? LINEAR_COMMANDS : TOP).get(name);
   if (command === undefined) {
     print(help, safe.err);
     return 2;
@@ -102,29 +95,26 @@ export async function main(argv: string[], io: Io): Promise<number> {
     return 0;
   }
 
+  let ctx: Ctx | null = null;
   try {
-    const ctx = createContext(safe, command.needsConfig, (key) => keys.add(key));
+    ctx = createContext(safe, command.needsConfig, (key) => keys.add(key));
     if (command.live) await flushQueue(ctx);
     await command.run(ctx, args);
     return 0;
   } catch (error) {
-    // The error may quote a key this run never asked for, so look for all of them.
-    for (const key of knownKeys(io.env, io.cwd)) keys.add(key);
-    const message = error instanceof Error ? error.message : String(error);
-    const line = (text: string) => answer(hide(text));
-    if (error instanceof UsageError) {
-      safe.err(line(message));
+    // The error may quote a key this run never asked for, so look for all of them. A lifecycle
+    // command opens no key file unless it ran a Linear command.
+    if (command.needsConfig !== "optional" || (ctx !== null && reachedLinear(ctx))) {
+      for (const key of knownKeys(io.env, io.cwd)) keys.add(key);
+    }
+    const { code, line, details } = answerOf(error);
+    const shown = (text: string) => answer(hide(text));
+    for (const detail of details) safe.err(shown(detail));
+    if (code === 2) {
+      safe.err(shown(line));
       print(command.usage, safe.err);
-      return 2;
-    }
-    if (error instanceof Refusal) {
-      for (const detail of error.details) safe.err(line(detail));
-      safe.out(line(`REFUSED ${message}`));
-      return 1;
-    }
-    const known = error instanceof Error && ["Failure", "LinearError"].includes(error.name);
-    safe.out(line(known ? `FAILED ${message}` : `FAILED unexpected: ${message}`));
-    return 1;
+    } else safe.out(shown(line));
+    return code;
   }
 }
 

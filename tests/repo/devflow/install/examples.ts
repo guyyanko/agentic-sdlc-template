@@ -12,6 +12,7 @@ import {
   uid,
   type World,
 } from "../fake/index.ts";
+import { DEMO, readyRequest, turnIntoProject } from "../flow/helpers.ts";
 
 export type Kind =
   /** One answer line. */
@@ -74,7 +75,48 @@ export const EXAMPLES: Example[] = [
   linear("project", ["complete", "Lagoon"], "write"),
   linear("setup", ["--check"], "list"),
   linear("setup", [], "write"),
+  // The lifecycle commands get a git project, made when the first of them runs: see `lifecycle`.
+  { command: "look", args: ["look"], kind: "text" },
+  { command: "status", args: ["status"], kind: "text" },
+  {
+    command: "start",
+    args: "start other --kind feat --size small --issue ACME-14 --area web".split(" "),
+    kind: "text",
+  },
+  { command: "publish", args: ["publish", DEMO, "--title", "feat(web): add a"], kind: "write" },
+  { command: "finish", args: ["finish", DEMO], kind: "text" },
 ];
+
+const LIFECYCLE = ["look", "status", "start", "publish", "finish"];
+
+/**
+ * A git project with an origin, the request `DEMO` ready for its pull request and much to say:
+ * long items for the person, a long backlog and more open branches than `look` lists. `publish`
+ * and `finish` run on the request's branch with ACME-14 as it would then be.
+ */
+async function lifecycle(command: string, cwd: string, home: string, world: World) {
+  const project = await turnIntoProject(cwd, join(home, "sandbox"));
+  const long = " and a very long made-up line".repeat(12);
+  await readyRequest(project, {
+    "needs-user.md": `- [ ] Decide${long}\n`.repeat(15),
+  });
+  writeFileSync(join(cwd, ".build/backlog.md"), `- [web] an idea${long}\n`.repeat(40));
+  // Two lines each in `look`, so more than it lists; more branches only make each run slower.
+  const others = Array.from({ length: 11 }, (_, i) => `20260101-other-work-${i + 10}`);
+  await project.otherPushes(others, { "apps/web/theirs.txt": "theirs\n" });
+  if (command === "publish" || command === "finish") {
+    await project.git("switch", "-q", `build/${DEMO}`);
+    const at = command === "publish" ? "In Progress" : "In Review";
+    const state = world.states.find((s) => s.name === at);
+    if (!state) throw new Error(`no state ${at}`);
+    Object.assign(issue(world, 14), { stateId: state.id, assigneeId: world.viewerId });
+    if (command === "finish") project.prView("MERGED", await project.git("rev-parse", "HEAD"));
+  }
+  return project.env;
+}
+
+/** The commands that may still be stubs; no other example is ever left out. */
+export const STUBS = ["start", "publish", "finish"];
 
 /** The command names of the two help texts, as `check` or `linear board`. */
 export function commandNames(help = HELP, linearHelp = LINEAR_HELP): string[] {
@@ -147,6 +189,7 @@ export async function rig(world: World = acmeWorld(), env: Record<string, string
   put("big.md", BIG.replace("## Plan", "## Spec"));
   mkdirSync(join(cwd, "target/.git"), { recursive: true });
   const all = { DEVFLOW_ME: world.me.join(","), ...env };
+  let prepared = false;
   return {
     world,
     fake,
@@ -162,7 +205,14 @@ export async function rig(world: World = acmeWorld(), env: Record<string, string
       chmodSync(path, 0o600);
       return path;
     },
-    run: (args: string[]) => runCli(main, args, { fake, cwd, home, env: all }),
+    run: async (args: string[]) => {
+      const [name = ""] = args;
+      if (!prepared && LIFECYCLE.includes(name) && !args.includes("--help")) {
+        prepared = true;
+        Object.assign(all, await lifecycle(name, cwd, home, world));
+      }
+      return runCli(main, args, { fake, cwd, home, env: all });
+    },
   };
 }
 

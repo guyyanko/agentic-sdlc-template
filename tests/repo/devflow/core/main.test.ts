@@ -98,6 +98,15 @@ describe("main", () => {
     expect((await run(["check"])).out).toEqual(["FAILED Linear said no"]);
   });
 
+  it("prints the details of a Failure on stderr, redacted", async () => {
+    throws(Object.assign(new Failure("CONFLICT"), { details: ["a file", `key ${SHAPED}`] }));
+    expect(await run(["check"])).toEqual({
+      code: 1,
+      out: ["FAILED CONFLICT"],
+      err: ["a file", "key [key]"],
+    });
+  });
+
   it("answers a UsageError with its words and the usage on stderr, exit 2", async () => {
     throws(new UsageError("which issue?"));
     expect(await run(["check"])).toEqual({
