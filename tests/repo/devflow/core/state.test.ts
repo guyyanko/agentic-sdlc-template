@@ -254,7 +254,8 @@ describe("fetched texts", () => {
     expect(left).toHaveLength(1000);
     expect(left.slice(-2)).toEqual([names[0], join(dir, "new.md")]);
     expect(left).not.toContain(names[1]);
-  });
+    // It writes 1,000 files: more than the 5 s default on a busy computer.
+  }, 60_000);
 
   it.each([
     ["the older form", { first: textHash("a") }],

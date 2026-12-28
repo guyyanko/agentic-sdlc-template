@@ -1,7 +1,15 @@
 import type { Command, Ctx } from "../../core/context.ts";
 import { readInput, readInputFile } from "../../core/files.ts";
 import { knownKeys } from "../../core/key.ts";
-import { clean, Failure, hasKeyShape, ok, Refusal, UsageError } from "../../core/output.ts";
+import {
+  clean,
+  Failure,
+  hasKeyShape,
+  ok,
+  Refusal,
+  SetupRefusal,
+  UsageError,
+} from "../../core/output.ts";
 import { fetchedHash, textHash } from "../../core/state.ts";
 import { appendSection } from "../sections.ts";
 import {
@@ -183,7 +191,7 @@ export const command: Command = {
       const issue = await updateNow(ctx, client, ids, async () => {
         const me = assignee === "me" ? await ids.viewer() : null;
         if (me !== null && !ctx.settings.me.includes(me.id)) {
-          throw new Refusal('the user of this key is not in "me", so nothing was changed');
+          throw new SetupRefusal('the user of this key is not in "me", so nothing was changed');
         }
         const live = await readIssue(client, ref);
         notDeleted(live);

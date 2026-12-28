@@ -4,7 +4,7 @@ import { existsSync, lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CONFIG_FILE, type Config, findRoot, isInside, loadConfig, realTarget } from "./config.ts";
 import { readKey } from "./key.ts";
-import { Failure, Refusal } from "./output.ts";
+import { Failure, Refusal, SetupRefusal } from "./output.ts";
 import { linearUrl, loadSettings, type Settings, stateDir, timeoutMs } from "./settings.ts";
 import { createState } from "./state.ts";
 
@@ -101,7 +101,7 @@ export function createContext(
         const real = realTarget(dir);
         const realRoot = realTarget(root);
         if (real === null || realRoot === null || isInside(realRoot, real)) {
-          throw new Refusal("the state folder must be outside the project");
+          throw new SetupRefusal("the state folder must be outside the project");
         }
         state = createState(dir);
       }

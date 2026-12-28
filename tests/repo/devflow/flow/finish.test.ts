@@ -127,6 +127,53 @@ describe("finish with the real request.sh", () => {
     expect(s.fake?.requests).toEqual([]);
   });
 
+  it("passes on that close keeps unmerged work, and moves nothing", async () => {
+    const s = await merged({ linear: true });
+    put(s.cwd, { "later.txt": "x\n" });
+    await s.git("add", "later.txt");
+    await s.git("commit", "-q", "-m", "feat: later");
+    const tip = await s.git("rev-parse", "HEAD");
+    const run = await s.run(FINISH);
+    expect([run.code, last(run.out)]).toEqual([1, "REFUSED unmerged_commits"]);
+    expect(run.err).toContain("that the merged pull request did not have, so nothing was removed");
+    expect(await s.git("rev-parse", BRANCH)).toBe(tip);
+    expect(backlogText(s)).toBeNull();
+    expect(s.fake?.requests).toEqual([]);
+    expect(stateName(s)).toBe("In Review");
+  });
+
+  it.each([
+    ["there is no key", { DEVFLOW_LINEAR_KEY: "" }, "acme", "no Linear key: save it"],
+    ["the key opens another workspace", {}, "other", "the key opens the workspace"],
+  ])(
+    "answers FAILED when %s, and sets Done when run again after the fix",
+    async (_, env, urlKey, reason) => {
+      const s = await merged({ linear: true });
+      s.world.workspace.urlKey = urlKey;
+      const run = await s.run(FINISH, { env });
+      expect(run.code).toBe(1);
+      expect(last(run.out)).toMatch(
+        new RegExp(
+          `^FAILED ${DEMO} is closed, but ACME-14 was not set to Done; run the same command again \\(${reason}`,
+        ),
+      );
+      // The whole reason, which the answer line may cut.
+      expect(run.err).toMatch(new RegExp(`^FAILED ${reason}`, "m"));
+      expect(meta(s)).toContain("status=done\n");
+      expect(backlogText(s)).toBe(MOVED);
+      expect(stateName(s)).toBe("In Review");
+
+      s.world.workspace.urlKey = "acme";
+      const fixed = await s.run(FINISH);
+      expect(fixed.code, fixed.out + fixed.err).toBe(0);
+      expect(last(fixed.out)).toBe(
+        `OK ${DEMO} closed; 0 follow-ups moved to the backlog; ACME-14 is Done`,
+      );
+      expect(stateName(s)).toBe("Done");
+      expect(backlogText(s)).toBe(MOVED);
+    },
+  );
+
   it.each([
     ["every request", undefined],
     ["only the change", "WriteIssueUpdate"],
@@ -257,7 +304,7 @@ describe("finish around a stub request.sh", () => {
       `REFUSED the pull request of ${DEMO} is not merged yet`,
     ],
     ["next", ["--milestone"], "REFUSED head_mismatch", "REFUSED head_mismatch"],
-    ["close", [], "FAILED update_main", "FAILED FAILED update_main"],
+    ["close", [], "FAILED update_main", "FAILED update_main"],
   ])("passes on from %s %j: %s", async (name, flags, result, line) => {
     const s = await stubbed({ "follow-ups.md": "- one\n", issue: "ACME-14\n" }, { linear: true });
     const [word, rest] = result.split(" ");
@@ -397,6 +444,65 @@ describe("finish around a stub request.sh", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  const left = (many: string) =>
+    `note: not moved to the backlog: ${many} of .build/requests/${DEMO}/follow-ups.md (a follow-up starts with "- ")\n`;
+
+  it.each([
+    ["plain lines", ["a plain line", "", "another one"], "2 lines", 0],
+    ["one plain line", ["a plain line"], "1 line", 0],
+    [
+      "items and other lines",
+      [
+        "## Summary",
+        "some words",
+        "- one",
+        "  goes on",
+        "",
+        "| a | b |",
+        "* star",
+        "- two",
+        "2026. a year",
+      ],
+      "4 lines",
+      2,
+    ],
+    ["an empty item with its text below", ["-", "the text"], "2 lines", 0],
+    ["a comment that is not closed", ["<!-- open", "text"], "2 lines", 0],
+    ["text beside a comment", ["<!-- a --> text <!-- b -->"], "1 line", 0],
+  ])("says how many lines it left for %s, also when run again", async (_, text, many, moved) => {
+    const s = await stubbed({ "follow-ups.md": `${text.join("\n")}\n` });
+    const note = left(many);
+    for (const added of [moved, 0]) {
+      const run = await s.run(FINISH);
+      expect([run.code, run.err]).toEqual([0, note]);
+      expect(lines(run.out)).toEqual([
+        `OK ${DEMO} closed; ${added} follow-up${added === 1 ? "" : "s"} moved to the backlog`,
+      ]);
+    }
+  });
+
+  it("has no note for headings, comments, empty lines and items alone", async () => {
+    const s = await stubbed({
+      "follow-ups.md": [
+        "# Follow-ups",
+        "",
+        "<!-- How to use:",
+        "one line each. -->",
+        "## Later",
+        "<!-- a --> <!-- b -->",
+        "- one",
+        "",
+      ].join("\r\n"),
+    });
+    const run = await s.run(FINISH);
+    expect([run.code, run.err]).toEqual([0, ""]);
+  });
+
+  it("has no note for --handover, which moves none", async () => {
+    const s = await stubbed({ "follow-ups.md": "a plain line\n" });
+    expect((await s.run([...FINISH, "--handover"])).err).toBe("");
   });
 
   it("works without follow-ups and without a backlog", async () => {

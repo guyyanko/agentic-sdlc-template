@@ -42,14 +42,27 @@ const OWN_BLOCK =
   /^(?:#{1,6}(?:\s|$)|[|>]|```|~~~|[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|(?:[-*_] *){3,}$)/;
 
 /**
- * The `- ` items of a list, each with the lines that continue it joined to one: the indented ones,
- * and the plain ones that follow with no empty line between.
+ * The lines that hold something and are in no item: headings and comments do not count. A comment
+ * that is not closed hides nothing.
  */
-function items(text: string): string[] {
+function linesLeft(text: string, taken: Set<number>): number {
+  const bare = text.replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\n]/g, ""));
+  return bare.split("\n").filter((line, at) => {
+    const words = line.trim();
+    return words !== "" && !/^#{1,6}(?:\s|$)/.test(words) && !taken.has(at);
+  }).length;
+}
+
+/**
+ * The `- ` items of a list, each with the lines that continue it joined to one: the indented ones,
+ * and the plain ones that follow with no empty line between. `left` counts what is in none.
+ */
+function items(text: string): { found: string[]; left: number } {
   const found: { indent: number; parts: string[] }[] = [];
   let item: (typeof found)[number] | null = null;
   let apart = false;
-  for (const line of text.split(/\r?\n/)) {
+  const taken = new Set<number>();
+  for (const [at, line] of text.split(/\r?\n/).entries()) {
     const words = line.trim();
     if (words === "") {
       apart = true;
@@ -62,9 +75,10 @@ function items(text: string): string[] {
       found.push(item);
     } else if (item !== null && !apart && !OWN_BLOCK.test(words)) item.parts.push(words);
     else item = null;
+    if (item !== null) taken.add(at);
     apart = false;
   }
-  return found.map((i) => i.parts.join(" "));
+  return { found: found.map((i) => i.parts.join(" ")), left: linesLeft(text, taken) };
 }
 
 /** Adds the lines that the backlog does not hold yet and returns how many that were. */
@@ -88,19 +102,21 @@ function dropLeftLock(path: string): void {
   }
 }
 
-/** Adds the request's follow-ups to the backlog and returns how many were new there. */
-async function moveFollowUps(ctx: Ctx, r: Request): Promise<number> {
+/** Adds the request's follow-ups to the backlog: how many were new there, and lines not moved. */
+async function moveFollowUps(ctx: Ctx, r: Request): Promise<{ moved: number; left: number }> {
   const text = readText(join(r.dir, "follow-ups.md"));
-  if (text === null) return 0;
+  if (text === null) return { moved: 0, left: 0 };
   const from = `(from ${r.id})`;
-  const lines = items(text).map((i) => (i.endsWith(from) ? `- ${i}` : `- ${i} ${from}`));
+  const { found, left } = items(text);
+  const lines = found.map((i) => (i.endsWith(from) ? `- ${i}` : `- ${i} ${from}`));
   // A folder of its own: the lock makes its folder private.
   const locks = join(ctx.root, ".build", "locks");
   dropLeftLock(join(locks, "backlog.lock"));
   // So that of two runs at once only one looks and adds at a time.
-  return createState(locks).lock("backlog", async () =>
+  const moved = await createState(locks).lock("backlog", async () =>
     addToBacklog(join(ctx.root, ".build", "backlog.md"), lines),
   );
+  return { moved, left };
 }
 
 /** A developer's branch: never main or a request branch, never something git reads otherwise. */
@@ -159,7 +175,19 @@ export const command: Command = {
     let moved = 0;
     if (ending !== "--handover") {
       try {
-        moved = await moveFollowUps(ctx, r);
+        const followUps = await moveFollowUps(ctx, r);
+        moved = followUps.moved;
+        const { left } = followUps;
+        if (left > 0) {
+          const many = `${left} line${left === 1 ? "" : "s"}`;
+          // Not moved by guess; the file stays in the request's folder.
+          const file = `.build/requests/${r.id}/follow-ups.md`;
+          ctx.err(
+            answer(
+              `note: not moved to the backlog: ${many} of ${file} (a follow-up starts with "- ")`,
+            ),
+          );
+        }
       } catch (error) {
         // `next` cannot be run again; the last `finish` moves what is still there.
         const then = next ? "finish moves them at the end" : "run the same command again";
@@ -178,6 +206,8 @@ export const command: Command = {
         // Someone, or Linear itself, moved the issue: that stands.
         else if (said.line.startsWith("REFUSED ")) ctx.err(said.line);
         else {
+          // The answer line may cut the reason.
+          ctx.err(said.line);
           const reason = said.line.replace(/^FAILED /, "");
           problems.push(
             `${r.issue} was not set to ${name}; run the same command again (${reason})`,

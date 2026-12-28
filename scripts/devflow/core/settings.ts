@@ -1,7 +1,7 @@
 // The builder's own settings: who "me" is, where state lives, and what the environment may set.
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { Refusal } from "./output.ts";
+import { SetupRefusal } from "./output.ts";
 
 export type Settings = { me: string[] };
 
@@ -39,7 +39,7 @@ export function timeoutMs(env: NodeJS.ProcessEnv): number {
   const set = env.DEVFLOW_TIMEOUT_MS;
   if (!set) return DEFAULT_TIMEOUT_MS;
   if (!/^[1-9][0-9]{0,8}$/.test(set)) {
-    throw new Refusal("DEVFLOW_TIMEOUT_MS must be a whole number of milliseconds above 0");
+    throw new SetupRefusal("DEVFLOW_TIMEOUT_MS must be a whole number of milliseconds above 0");
   }
   return Number(set);
 }
@@ -56,7 +56,7 @@ export function linearUrl(env: NodeJS.ProcessEnv): string {
     url.username !== "" ||
     url.password !== ""
   ) {
-    throw new Refusal(
+    throw new SetupRefusal(
       "DEVFLOW_LINEAR_URL is for tests only: http to 127.0.0.1, localhost or [::1]",
     );
   }
@@ -69,20 +69,20 @@ function fromFile(env: NodeJS.ProcessEnv): string[] {
     text = readFileSync(join(configHome(env), "devflow", "settings.json"), "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw new Refusal("your devflow settings.json cannot be read");
+    throw new SetupRefusal("your devflow settings.json cannot be read");
   }
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    throw new Refusal("your devflow settings.json is not valid JSON");
+    throw new SetupRefusal("your devflow settings.json is not valid JSON");
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Refusal('your devflow settings.json must hold {"me": [ids]}');
+    throw new SetupRefusal('your devflow settings.json must hold {"me": [ids]}');
   }
   const { me = [], ...rest } = value as Record<string, unknown>;
   if (Object.keys(rest).length > 0 || !Array.isArray(me)) {
-    throw new Refusal('your devflow settings.json must hold {"me": [ids]} and nothing else');
+    throw new SetupRefusal('your devflow settings.json must hold {"me": [ids]} and nothing else');
   }
   return me.map((id) => String(id));
 }
@@ -96,7 +96,7 @@ export function loadSettings(env: NodeJS.ProcessEnv): Settings {
   const bad = listed.filter((id) => !UUID.test(id)).length;
   if (bad > 0) {
     const where = env.DEVFLOW_ME ? "DEVFLOW_ME" : 'your devflow settings.json ("me")';
-    throw new Refusal(`${where}: ${bad} of the ids is not a Linear user id (a UUID)`);
+    throw new SetupRefusal(`${where}: ${bad} of the ids is not a Linear user id (a UUID)`);
   }
   return { me: listed.map((id) => id.toLowerCase()) };
 }

@@ -120,6 +120,8 @@ describe("stepFailed", () => {
     ["NO_REMOTE", "", "NO_REMOTE"],
     ["GH_FAILED", "", "GH_FAILED"],
     ["", "", "request.sh failed without a result"],
+    ["FAILED", "update_main", "update_main"],
+    ["FAILED", "", "request.sh failed without a result"],
   ])("makes %j a Failure with the word and the rest", (word, rest, message) => {
     const error = stepFailed(result(word, rest));
     expect(error).toBeInstanceOf(Failure);

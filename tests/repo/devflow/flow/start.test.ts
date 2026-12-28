@@ -269,7 +269,7 @@ describe("start around a stub request.sh", () => {
     });
     const run = await s.run(CLAIMING);
     const line = last(run.out);
-    expect(line).toMatch(/^FAILED ACME-14 is claimed, but the request was not made: FAILED long /);
+    expect(line).toMatch(/^FAILED ACME-14 is claimed, but the request was not made: long long /);
     expect(line.endsWith("; fix it and run the same command with --again")).toBe(true);
     expect(Array.from(line).length).toBeLessThanOrEqual(200);
     expect(run.err).toContain("a made-up stderr line\n");

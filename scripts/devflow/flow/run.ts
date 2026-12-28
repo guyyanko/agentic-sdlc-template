@@ -103,6 +103,8 @@ export function stepFailed(result: StepResult): Refusal | Failure {
   if (result.word === "REFUSED") {
     return new Refusal(result.rest || "request.sh refused", details);
   }
-  const why = `${result.word} ${result.rest}`.trim();
+  // The answer line starts with FAILED already.
+  const word = result.word === "FAILED" ? "" : result.word;
+  const why = `${word} ${result.rest}`.trim();
   return Object.assign(new Failure(why || "request.sh failed without a result"), { details });
 }

@@ -3,7 +3,7 @@
 import { command as check } from "../commands/check.ts";
 import type { Command, Ctx } from "../core/context.ts";
 import { knownKeys } from "../core/key.ts";
-import { answer, Refusal, redact, UsageError } from "../core/output.ts";
+import { answer, Refusal, redact, SetupRefusal, UsageError } from "../core/output.ts";
 import { LINEAR_COMMANDS } from "../linear/commands/index.ts";
 import { flushQueue } from "../linear/queue.ts";
 
@@ -26,7 +26,13 @@ export const reachedLinear = (ctx: Ctx): boolean => reached.has(ctx);
 /** The runs whose waiting changes have been sent. */
 const flushed = new WeakSet<Ctx>();
 
-async function run(ctx: Ctx, command: Command, args: string[]): Promise<LinearAnswer> {
+/** `setupFails`: a refusal of the set-up is answered as a failure. */
+async function run(
+  ctx: Ctx,
+  command: Command,
+  args: string[],
+  setupFails = false,
+): Promise<LinearAnswer> {
   let line = "";
   const note = (text: string) => ctx.err(text);
   // Over `ctx`, not a copy of it: a copy would read the settings, state and key at once.
@@ -54,7 +60,10 @@ async function run(ctx: Ctx, command: Command, args: string[]): Promise<LinearAn
     const keys = reachedLinear(ctx) ? knownKeys(ctx.env, ctx.cwd) : [];
     const hidden = (text: string) => answer(keys.reduce((t, key) => redact(t, key), text));
     for (const detail of said.details) note(hidden(detail));
-    return { code: said.code, line: hidden(said.line) };
+    // It says nothing about the issue, so the command is to be run again.
+    const failed = setupFails && error instanceof SetupRefusal;
+    const line = failed ? said.line.replace(/^REFUSED /, "FAILED ") : said.line;
+    return { code: said.code, line: hidden(line) };
   }
 }
 
@@ -65,7 +74,7 @@ export function linear(ctx: Ctx, args: string[]): Promise<LinearAnswer> {
   if (command === undefined) {
     return Promise.resolve({ code: 2, line: answer(`no Linear command "${name}"`) });
   }
-  return run(ctx, command, rest);
+  return run(ctx, command, rest, true);
 }
 
 /** The line that `devflow check` answers. */

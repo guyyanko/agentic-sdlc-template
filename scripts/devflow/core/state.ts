@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { JsonStore, State } from "./context.ts";
-import { Failure, Refusal, redact } from "./output.ts";
+import { Failure, redact, SetupRefusal } from "./output.ts";
 
 const NAMES = new Set(["ids", "issues", "queue", "rejected", "fetched", "refused"]);
 const LOCK_NAME = /^[a-z][a-z-]*$/;
@@ -102,9 +102,9 @@ export function createState(dir: string): State {
   const ensure = () => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const stat = lstatSync(dir);
-    if (!stat.isDirectory()) throw new Refusal(`the state folder is a link or a file: ${dir}`);
+    if (!stat.isDirectory()) throw new SetupRefusal(`the state folder is a link or a file: ${dir}`);
     if (stat.uid !== process.getuid?.()) {
-      throw new Refusal(`the state folder belongs to another user: ${dir}`);
+      throw new SetupRefusal(`the state folder belongs to another user: ${dir}`);
     }
     if ((stat.mode & 0o777) !== 0o700) chmodSync(dir, 0o700);
   };

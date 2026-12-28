@@ -1,7 +1,7 @@
 // `devflow linear claim`: take an issue without stepping on somebody else. Always live, never
 // queued: one look, one update, one look back.
 import type { Command, Ctx } from "../../core/context.ts";
-import { clean, Failure, ok, Refusal, UsageError } from "../../core/output.ts";
+import { clean, Failure, ok, Refusal, SetupRefusal, UsageError } from "../../core/output.ts";
 import { allPages, type LinearClient, LinearError } from "../client.ts";
 import * as gql from "../gql/work.ts";
 import type { Ids } from "../ids.ts";
@@ -96,7 +96,7 @@ async function plan(ctx: Ctx, client: LinearClient, ids: Ids, asked: Asked) {
   const me = await ids.viewer();
   const mine = ctx.settings.me;
   if (!mine.includes(me.id.toLowerCase())) {
-    throw new Refusal('the user of this key is not in "me", so nothing was changed');
+    throw new SetupRefusal('the user of this key is not in "me", so nothing was changed');
   }
   // Everything looked up by name comes first, so that the look at the issue is followed by the
   // change at once. Linear has no "only if unchanged", so this can only be kept short.

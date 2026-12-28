@@ -330,6 +330,12 @@ describe("publish --check: each reason on its own", () => {
       ['verify.md also says "- **Verify: FAIL** after the fix"'],
     ],
     [
+      "a fail in bold after the colon, after a pass",
+      { "verify.md": "Verify: pass\n\nVerify: **fail**\n" },
+      {},
+      ['verify.md also says "Verify: **fail**"'],
+    ],
+    [
       "a fail in a comment on one line",
       { "verify.md": "Verify: pass\n<!-- Verify: fail -->\n" },
       {},
@@ -813,13 +819,30 @@ describe("publish: the Linear issue", () => {
     expect(run.err).toMatch(/^note: FAILED .{40,}$/m);
   });
 
-  it("answers OK with a note when Linear refuses for want of a key", async () => {
-    const s = await withIssue();
-    const run = await s.run(PUBLISH, { env: { DEVFLOW_LINEAR_KEY: "" } });
-    expect(run.code).toBe(0);
-    expect(run.out).toBe(`${PR_OK}\n`);
-    expect(run.err).toContain("note: REFUSED no Linear key");
-  });
+  it.each([
+    ["there is no key", { DEVFLOW_LINEAR_KEY: "" }, "acme", "no Linear key"],
+    ["the key opens another workspace", {}, "other", "the key opens the workspace"],
+  ])(
+    "answers FAILED when %s, says the pull request is open, and works after the fix",
+    async (_, env, urlKey, reason) => {
+      const s = await withIssue();
+      s.world.workspace.urlKey = urlKey;
+      const run = await s.run(PUBLISH, { env });
+      expect(run.code).toBe(1);
+      expect(run.out).toMatch(
+        new RegExp(
+          `^FAILED the pull request is open \\(${PR_URL}\\), but ACME-14 was not moved: .+; run the same command again\n$`,
+        ),
+      );
+      expect(run.err).toContain(`note: FAILED ${reason}`);
+      expect(stateOf(s)).toBe("In Progress");
+
+      s.world.workspace.urlKey = "acme";
+      const again = await s.run(PUBLISH);
+      expect(again.out, again.err).toBe(`${PR_OK}; ACME-14 is In Review\n`);
+      expect(stateOf(s)).toBe("In Review");
+    },
+  );
 
   it("moves nothing for a request without an issue", async () => {
     const s = await project({}, {}, { linear: true });
