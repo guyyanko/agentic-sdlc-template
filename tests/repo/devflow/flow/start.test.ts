@@ -19,6 +19,11 @@ const BOARD = `# Board: ${DEMO}
 | Task | Title | Group | Status | Rounds | Branch |
 |---|---|---|---|---|---|
 `;
+/** An empty "## All", and no hint in a comment, which `prompt` would refuse. */
+const NOTES = `# Notes for every prompt: ${DEMO}
+
+## All
+`;
 const lines = (text: string) => text.split("\n").slice(0, -1);
 const last = (text: string) => lines(text).at(-1) ?? "";
 const read = (s: Sandbox, file: string) => readFileSync(join(s.request(DEMO), file), "utf8");
@@ -43,7 +48,7 @@ function stubMade(s: Sandbox, files: Record<string, string> = {}): void {
 }
 
 describe("start with the real request.sh", () => {
-  it("makes the branch, the folder and the empty board, without Linear", async () => {
+  it("makes the branch, the folder, the empty board and notes.md, without Linear", async () => {
     const s = await sandbox();
     const run = await s.run(START);
     expect(run, run.out + run.err).toMatchObject({ code: 0, err: "" });
@@ -51,6 +56,7 @@ describe("start with the real request.sh", () => {
     expect(await s.git("symbolic-ref", "--short", "HEAD")).toBe(BRANCH);
     expect(read(s, "meta")).toContain("kind=feat\nsize=small\n");
     expect(read(s, "board.md")).toBe(BOARD);
+    expect(read(s, "notes.md")).toBe(NOTES);
     for (const file of ["issue", "request.md"]) {
       expect(existsSync(join(s.request(DEMO), file)), file).toBe(false);
     }
@@ -253,11 +259,12 @@ describe("start around a stub request.sh", () => {
     expect(lines(run.out)).toEqual([s.request(DEMO), `OK ${DEMO} started on ${BRANCH}`]);
   });
 
-  it("never overwrites a board.md that is there", async () => {
+  it("never overwrites a board.md or a notes.md that is there", async () => {
     const s = await sandbox({ stubRequest: true });
-    stubMade(s, { "board.md": "my board\n" });
+    stubMade(s, { "board.md": "my board\n", "notes.md": "my notes\n" });
     expect((await s.run(START)).code).toBe(0);
     expect(read(s, "board.md")).toBe("my board\n");
+    expect(read(s, "notes.md")).toBe("my notes\n");
   });
 
   it("keeps what to do next whole after a long reason, and puts the details on stderr", async () => {

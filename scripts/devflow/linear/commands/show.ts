@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import type { Command, Ctx } from "../../core/context.ts";
 import { writeText } from "../../core/files.ts";
+import { knownKeys } from "../../core/key.ts";
 import { answer, clean, printCapped, Refusal, UsageError } from "../../core/output.ts";
 import { rememberFetched } from "../../core/state.ts";
 import { type LinearClient, LinearError } from "../client.ts";
@@ -63,7 +64,8 @@ function print(
   issue: Issue,
   live: { url: string; blockers: Blocker[]; comments: Comment[] } | null,
 ): void {
-  const line = (text: string) => ctx.out(answer(text));
+  const keys = knownKeys(ctx.env, ctx.cwd);
+  const line = (text: string) => ctx.out(answer(text, keys));
   const { assignee, parent, project, milestone } = issue;
   const me = assignee !== null && ctx.settings.me.includes(assignee.id.toLowerCase());
   line(`${issue.identifier} ${issue.title}`);
@@ -113,19 +115,20 @@ async function summary(ctx: Ctx, client: LinearClient, id: string): Promise<void
 
 async function section(ctx: Ctx, client: LinearClient, id: string, name: string): Promise<void> {
   const { sections } = ctx.config.linear;
+  const keys = knownKeys(ctx.env, ctx.cwd);
   const issue = await readNoted(ctx, client, id);
   const inDescription = getSection(issue.description ?? "", name, sections);
   if (inDescription !== null) {
-    printCapped(ctx, `${issue.identifier} ${name} from the description`, inDescription);
+    printCapped(ctx, `${issue.identifier} ${name} from the description`, inDescription, keys);
     return;
   }
   const comments = await readComments(client, issue.id);
   for (const comment of comments) {
     const text = getSection(comment.body, name, sections);
     if (text === null) continue;
-    const by = clean(comment.author ?? "an unknown author", 40);
+    const by = clean(comment.author ?? "an unknown author", 40, keys);
     const label = `${issue.identifier} ${name} from a comment by ${by}, ${comment.createdAt}`;
-    printCapped(ctx, label, text);
+    printCapped(ctx, label, text, keys);
     return;
   }
   const there = sectionList(issue.description, comments);

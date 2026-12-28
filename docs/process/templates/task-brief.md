@@ -37,7 +37,7 @@ pnpm check
 For integration tests: `bash scripts/team/testpg.sh up`, then `export TEST_DATABASE_URL="$(bash scripts/team/testpg.sh url)"`.
 
 ## Safety rules
-<Paste the block from docs/process/safety.md here, and add anything specific to this task.>
+<Only what is special for this task, or `none`. Never paste the block of docs/process/safety.md here: every prompt carries it (a prompt filled by hand gets it pasted).>
 
 ## If this task changes the database schema
 - The request holds the `db-schema` claim (the planner took it). Generate the migration on the branch as it is now; never edit the migration journal by hand. If a rebase or merge conflicts in a migration, delete ours and generate it again.

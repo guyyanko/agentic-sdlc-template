@@ -9,7 +9,9 @@ import { answer, redact } from "./core/output.ts";
 import { command as finish } from "./flow/finish.ts";
 import { answerOf, reachedLinear } from "./flow/linear.ts";
 import { command as look } from "./flow/look.ts";
+import { command as prompt } from "./flow/prompt.ts";
 import { command as publish } from "./flow/publish.ts";
+import { command as read } from "./flow/read.ts";
 import { command as start } from "./flow/start.ts";
 import { command as status } from "./flow/status.ts";
 import { LINEAR_COMMANDS } from "./linear/commands/index.ts";
@@ -21,6 +23,8 @@ export const HELP = `devflow: a request from start to finish, and the project bo
   devflow look [ID]             can I start here; with ID: what others change too
   devflow start SLUG --kind K --size S [--issue ID --area A,B]
   devflow status [ID]           open requests, what waits for the person, the backlog
+  devflow read ID/T3|DOC [SECTION]   one section of a file: a Summary, or a part of a document
+  devflow prompt NAME ID [T3]   write an agent's whole prompt to a file; no NAME: the names
   devflow publish ID --title T  check that it is ready, then open the pull request
   devflow finish ID             after the merge: close it and move its follow-ups
   devflow check                 is the key there, does Linear answer, who am I
@@ -52,6 +56,8 @@ const TOP = new Map<string, Command>([
   ["look", look],
   ["start", start],
   ["status", status],
+  ["read", read],
+  ["prompt", prompt],
   ["publish", publish],
   ["finish", finish],
   ["check", check],

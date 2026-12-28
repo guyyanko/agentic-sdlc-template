@@ -1,9 +1,8 @@
 # devflow: a request from start to finish, and a Linear board for agents
 
-A small command line with two parts, both with short answers. It needs Node 24.2 or newer. The
-lifecycle commands are part of the method of the template it comes from (`/build` uses them). Linear
-is optional: without a `devflow.config.json` there is no board, and the lifecycle commands work from
-local files.
+A small command line with short answers. It needs Node 24.2 or newer. The lifecycle commands are
+part of the method it comes from (`/build` uses them). Linear is optional: without a
+`devflow.config.json` there is no board, and those commands work from local files.
 
 ## A request from start to finish
 
@@ -31,13 +30,34 @@ before this run, one that someone else holds. If
 Linear cannot be asked because of the key or the settings, `publish` and `finish` answer `FAILED`
 after their main step: fix the cause and run the same command again.
 
+## Prompts and sections
+
+`prompt` needs the project's own `.claude/skills/build/prompts.md` and `docs/process/safety.md`, in the
+template's form (one section and fence per prompt, `## Paragraphs`, the block). `read` needs neither.
+
+    bash scripts/devflow/devflow.sh prompt developer 20260105-sign-in T3   # no arguments: the names
+    bash scripts/devflow/devflow.sh read 20260105-sign-in/T3               # or: read protocol 9
+
+`prompt` writes one agent's whole instruction into the request's `prompts/` and prints whom to give
+it to and the line to give. The request's `notes.md` must say under `## All` what every agent must
+know, or `none`; a role, prompt or task may have a heading too. `--note`, `--from` and `--specialist`
+are in `--help`. It refuses, writing nothing: an unfilled slot; no safety, notes or return part; no
+brief, report or review that it needs; a task already merged; the wrong branch checked out; a task's
+branch that is no task's own (main, a request branch, another task's); an odd worktree folder name; a
+key in the text.
+
+`read` prints one section: of a request's file the Summary, of a document the one you name, or its
+list. Agents' text is marked as data, keys hidden, cut at 80 lines. A document's section is never
+cut (over 12000 characters it is refused). It refuses other places, links that lead out, `.env` and
+key files, a section that is not there, and a task with two rows when it needs the board.
+
 ## Install and update
 
 From a checkout that holds devflow, give the top folder of the project's git checkout:
 
     bash scripts/devflow/devflow.sh install ../acme-app
 
-It copies the tool into `scripts/devflow` there. Then copy `devflow.config.example.json` to
+It copies the tool into `scripts/devflow`. Then copy `devflow.config.example.json` to
 `devflow.config.json` at the top of the project, fill it in and commit both. Run the same command
 again to update. It never touches `devflow.config.json`. A file in the copy that was changed by
 hand stops the update, with its name; put the file back (git has it) and run it again.
@@ -48,12 +68,10 @@ may need `scripts/devflow` left out; a type check that keeps it needs `allowImpo
 
 ## Settings
 
-`devflow.config.json` names the team, the workspace, the states, the labels (`Name` or
-`Group/Name`), the projects to ignore and some limits. It never holds a key or an address.
-
-`linear.workspace` is the word after `linear.app/` in Linear's address. Every change is refused
-without it, or with a key of another workspace. `folders.out` cannot lie in `.git`, `.claude`,
-`.githooks`, `.github` or `scripts/devflow`.
+`devflow.config.json` names the team, the workspace, the states, the labels (`Name` or `Group/Name`),
+the projects to ignore and some limits, never a key or an address. `linear.workspace` is the word
+after `linear.app/` in Linear's address; every change is refused without it, or with a key of another
+workspace. `folders.out` cannot lie in `.git`, `.claude`, `.githooks`, `.github` or `scripts/devflow`.
 
 ## Your key, and "me"
 
@@ -72,7 +90,7 @@ options. Text that is sent to Linear always comes from a file.
 | Command | Example |
 |---|---|
 | Is all well, who am I | `check` |
-| One line per issue | `linear board mine` |
+| One line per issue, active work first | `linear board mine` |
 | The next issue to pick up | `linear next` |
 | One issue, one section, the description | `linear show ACME-14 Plan` |
 | Search the local copy | `linear find login error` |
@@ -86,7 +104,6 @@ options. Text that is sent to Linear always comes from a file.
 | Milestones: list, add | `linear project milestones "Harbor"` / `linear project milestone "Harbor" "M3"` |
 | Finish a project | `linear project complete "Harbor"` |
 | Create the missing labels | `linear setup --check`, then `linear setup` |
-| Copy devflow into a project | `install ../acme-app` |
 
 `claim` refuses an issue that one of your accounts holds and that is in progress: another agent
 may be on it. Add `--again` only to go on with your own work.
@@ -97,7 +114,7 @@ keeps it; with any other status the whole command is refused. With `holder=me` i
 when someone who is not "me" holds the issue.
 
 An issue in Linear's trash is deleted: `show` says so; `claim`, `set`, `comment`, `doc put` and
-changes that waited for it are refused. `doc get` still works.
+waiting changes for it are refused, `doc get` works. `set` and `claim` refuse an archived one too.
 
 To replace a description or a document, change the file that `show ID body` or `doc get` saved,
 and send that same file. A copy, or a text that changed in Linear since, is refused: fetch it
@@ -130,9 +147,10 @@ A status or label change (`state=`, `+label`, `-label`), `claim`, `assignee=`, `
 person did in the meantime. After `FAILED`, look at the issue before you repeat it.
 
 Other changes may answer `OK ... queued` when Linear cannot be reached. They are kept on this
-computer and sent by the next command that reaches Linear; do not repeat them. One refused later
-moves to `rejected.json` in `~/.local/state/devflow/<name>`, with the reason: make it again by
-hand or let it go. A change that waits for another workspace than the key opens is left alone.
+computer and sent by the next command that reaches Linear; do not repeat them. If `set` made the
+rest and only the blocker waits, it says so: `...; blocker ACME-3 is queued`. One refused later moves
+to `rejected.json` in `~/.local/state/devflow/<name>`, with the reason: make it again by hand or let
+it go. A change that waits for another workspace than the key opens is left alone.
 
 ## Limits
 

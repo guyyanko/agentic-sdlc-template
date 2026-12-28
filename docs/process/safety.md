@@ -1,6 +1,6 @@
 # Safety rules for agents
 
-Every brief that runs Docker, tests, git or touches the cloud copies the block at the end of this file. The rules protect whatever is running on the machine of whoever runs the build and the shared cloud.
+Every prompt carries the block at the end of this file: `devflow prompt` adds it, and a prompt filled by hand gets it pasted. A brief no longer copies it: its `## Safety rules` holds only what is special for the task, or `none`. The rules protect whatever is running on the machine of whoever runs the build and the shared cloud.
 
 ## What may be running on this computer
 
@@ -13,7 +13,7 @@ The same machine is used for other work. Treat everything you did not create in 
 | Other live systems | {{OTHER_SYSTEMS}} | Never touch. Never bind their ports. |
 | Anything else | Anything you do not recognise | Never touch. |
 
-**Who knows the real names.** Agents never open `.env`. The coordinator writes any non-default names into the brief's Safety block. When a brief names nothing, the defaults above apply.
+**Who knows the real names.** Agents never open `.env`. The coordinator writes any non-default names into the request's `notes.md`. When nothing names them, the defaults above apply.
 
 ## Docker
 
@@ -69,7 +69,7 @@ Agents share a scratchpad. Name your scripts uniquely. Never run a script you di
 
 ```
 ## Safety rules
-- Other live systems share this computer: {{OTHER_SYSTEMS}}. Never stop, restart, recreate, `down`, exec into or connect to any container, volume, network or image you did not create in this task: in particular the local stack `{{PROJECT_SLUG}}` and its volumes, `project-build-testpg`, and the other live systems named above. Never bind their ports. Never `docker compose down -v` on a stack you did not start. Never prune volumes, images or the system.
+- Other live systems share this computer: {{OTHER_SYSTEMS}}. Never stop, restart, recreate, `down`, exec into or connect to any container, volume, network or image you did not create in this task: in particular the local stack `{{PROJECT_SLUG}}` and its volumes, `project-build-testpg`, and the other live systems named above. Never bind their ports. Never `docker compose down -v` on a stack you did not start. Never prune volumes, images or the system. The same goes for anything else you did not create in this task, such as a running process: never stop, restart or connect to it, and never remove a volume. `docs/process/safety.md` names what runs on this computer and has the full rules.
 - End-to-end stack only through `pnpm e2e` (its own compose project and ports).
 - Integration tests: `bash scripts/team/testpg.sh up`, then `export TEST_DATABASE_URL="$(bash scripts/team/testpg.sh url)"`.
 - Before any image build run `bash scripts/team/disk-check.sh` (HOLD: build nothing, say so). Remove every image and container you build.

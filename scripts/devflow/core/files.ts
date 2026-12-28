@@ -25,7 +25,7 @@ import {
 } from "./config.ts";
 import type { Ctx } from "./context.ts";
 import { keyFiles, knownKeys } from "./key.ts";
-import { hasKeyShape, Refusal, redact } from "./output.ts";
+import { holdsKey, Refusal, redact } from "./output.ts";
 import { replaceFile, writeNew } from "./state.ts";
 
 const SLUG_MAX = 60;
@@ -143,15 +143,14 @@ export function readInputFile(ctx: Ctx, path: string): { text: string; file: str
     throw refuse("not UTF-8 text");
   }
   if (text.trim() === "") throw refuse("the file is empty");
-  if (hasKeyShape(text) || knownKeys(ctx.env, ctx.cwd).some((key) => text.includes(key))) {
+  if (holdsKey(text, knownKeys(ctx.env, ctx.cwd))) {
     throw refuse("the text holds a Linear key");
   }
   return { text, file: target };
 }
 
 /** Text on its way to a file, without the key. */
-const withoutKeys = (ctx: Ctx, text: string) =>
-  knownKeys(ctx.env, ctx.cwd).reduce((t, key) => redact(t, key), redact(text, null));
+const withoutKeys = (ctx: Ctx, text: string) => redact(text, knownKeys(ctx.env, ctx.cwd));
 
 /**
  * Write text a caller asked for to a new file of the name the caller gave. Returns the file's

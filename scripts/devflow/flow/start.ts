@@ -10,8 +10,8 @@ import { type StepResult, step, stepFailed } from "./run.ts";
 
 // The patterns of request.sh, so that nothing is claimed for a request it would not make.
 const SLUG = /^[a-z0-9][a-z0-9-]{1,40}$/;
-const KIND = /^(?:feat|bug-fix|refactor|security|infra-deploy|spike|chore)$/;
-const SIZE = /^(?:small|medium|large)$/;
+export const KIND = /^(?:feat|bug-fix|refactor|security|infra-deploy|spike|chore)$/;
+export const SIZE = /^(?:small|medium|large)$/;
 const ISSUE = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
 const OPTIONS = ["--kind", "--size", "--issue", "--area"];
 
@@ -116,20 +116,31 @@ async function make(ctx: Ctx, asked: Asked): Promise<StepResult> {
   throw Object.assign(new Failure(`${before}${why}${after}`), { details: failed.details });
 }
 
+// No hint in a comment: `prompt` refuses a comment mark in the notes.
+const notes = (id: string) => `# Notes for every prompt: ${id}
+
+## All
+`;
+
 const board = (id: string) => `# Board: ${id}
 
 | Task | Title | Group | Status | Rounds | Branch |
 |---|---|---|---|---|---|
 `;
 
-/** Notes the issue with the request and begins its board. Returns the request's folder. */
+/** Notes the issue with the request and begins its board and notes.md. */
 function fill(ctx: Ctx, id: string, issue: string | undefined): { dir: string; branch: string } {
   const request = readRequest(ctx, id);
   if (issue !== undefined) writeFileSync(join(request.dir, "issue"), `${issue}\n`);
-  try {
-    writeFileSync(join(request.dir, "board.md"), board(id), { flag: "wx" });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  for (const [name, text] of [
+    ["board.md", board(id)],
+    ["notes.md", notes(id)],
+  ] as const) {
+    try {
+      writeFileSync(join(request.dir, name), text, { flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
   }
   return request;
 }
@@ -138,7 +149,7 @@ export const command: Command = {
   needsConfig: "optional",
   live: false,
   usage: `  devflow start SLUG --kind K --size S [--issue ID --area A,B]
-  makes the branch build/<today>-SLUG, its request folder and an empty board.md
+  makes the branch build/<today>-SLUG, its folder, an empty board.md and notes.md
   --kind: feat, bug-fix, refactor, security, infra-deploy, spike or chore
   --size: small, medium or large
   --issue ID --area A,B: claims the issue in Linear first; --again: to go on with your own claim

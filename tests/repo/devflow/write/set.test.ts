@@ -108,6 +108,15 @@ describe("set", () => {
     expect(t.issue(14).labelIds).toContain(label("web"));
   });
 
+  it("does not say that the issue was changed when its status was there already", async () => {
+    t.issue(14).stateId = uid(3, 4);
+    const run = await t.run(
+      ...["set", "ACME-14", "state=inReview", "from=inProgress", "blocked-by=ACME-99"],
+    );
+    expect(run.out).toMatch(/^FAILED Linear refused/);
+    expect(run.out).not.toContain("changed, but");
+  });
+
   it("refuses to give away or take over an issue that someone else has", async () => {
     for (const value of ["me", "none"]) {
       const run = await t.run("set", "ACME-12", `assignee=${value}`, "+web");
@@ -317,5 +326,69 @@ describe("set holder=me", () => {
 
   it("is named in the usage text of set", () => {
     expect(set.usage).toContain("holder=me");
+  });
+});
+
+describe("set when only the blocker waits", () => {
+  /** The look for the blocker fails, so the blocker waits and everything before it is made. */
+  const blockerWaits = () => t.fake.fail({ operation: "WriteBlockers", kind: "http_500" });
+  const UUID = uid(8, 3);
+
+  it.each([
+    ["state=inReview", "state In Review"],
+    ["+web", "+web"],
+    ["-work-package", "-work-package"],
+    ["assignee=me", "assignee me"],
+    ["section=plan.md", "section added"],
+  ])("says what was changed for %s, and that the blocker is queued", async (change, done) => {
+    t.file("plan.md", "## Plan\nSteps\n");
+    blockerWaits();
+    const run = await t.run("set", "ACME-14", change, "blocked-by=ACME-3");
+    expect(run.out).toBe(`OK ACME-14 ${done}; blocker ACME-3 is queued\n`);
+    expect(run.code).toBe(0);
+    expect(t.state<unknown[]>("queue")).toHaveLength(1);
+  });
+
+  it.each(["ACME-3", UUID])("never cuts the part about the blocker %s", async (blocker) => {
+    const names = [1, 2, 3].map((n) => `made-up-${n}-${"x".repeat(90)}`);
+    const [template] = t.world.labels;
+    for (const [n, name] of names.entries()) {
+      t.world.labels.push({
+        ...(template as (typeof t.world.labels)[number]),
+        id: uid(4, 80 + n),
+        name,
+      });
+    }
+    blockerWaits();
+    const run = await t.run(
+      ...["set", "ACME-14", ...names.map((n) => `+${n}`)],
+      `blocked-by=${blocker}`,
+    );
+    const line = run.out.trimEnd();
+    expect(Array.from(line)).toHaveLength(200);
+    expect(line.startsWith("OK ACME-14 +made-up-1-xxx")).toBe(true);
+    expect(line.endsWith(`…; blocker ${blocker} is queued`)).toBe(true);
+  });
+
+  it("answers only that it is queued when everything waits", async () => {
+    // The workspace is remembered, so that the changes can wait.
+    expect((await t.run("set", "ACME-16", "+web")).code).toBe(0);
+    t.file("plan.md", "## Plan\nSteps\n");
+    // The update gets no answer and the look after it fails, so it waits, and the blocker behind it.
+    t.fake.before("WriteIssueUpdate", () => {
+      t.fake.fail({ operation: "WriteReadIssue", kind: "http_500" });
+    });
+    t.fake.fail({ operation: "WriteIssueUpdate", kind: "timeout_before" });
+    const run = await t.run("set", "ACME-14", "section=plan.md", "blocked-by=ACME-3");
+    expect(run.out).toBe(
+      "OK ACME-14 queued: Linear cannot be reached; the next devflow command that reaches it sends this\n",
+    );
+    expect(t.state<unknown[]>("queue")).toHaveLength(2);
+  });
+
+  it("answers only that it is queued for a blocker alone", async () => {
+    blockerWaits();
+    const run = await t.run("set", "ACME-14", "blocked-by=ACME-3");
+    expect(run.out).toMatch(/^OK ACME-14 queued: /);
   });
 });

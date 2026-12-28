@@ -24,6 +24,8 @@ Paths are inside the request folder.
 |---|---|---|
 | The request as typed, kind, size, questions and answers, assumptions | `request.md` (`templates/request.md`) | Coordinator |
 | The big picture: tasks, groups, statuses | `board.md` (section 4) | Coordinator |
+| What every agent of the request must know, or `none` | `notes.md` | Coordinator |
+| The agents' prompts | `prompts/` | `devflow prompt` |
 | Something the person must do | `needs-user.md`, one block per action with a checkbox (`templates/needs-you.md`) | Coordinator |
 | Product spec | `spec.md` (`templates/spec.md`) | Product manager |
 | The definition of the whole product | `definition.md` (`templates/product-definition.md`); once approved, `docs/product/definition.md` in git | Product manager |
@@ -40,15 +42,13 @@ Paths are inside the request folder.
 | Large requests: fixed decisions, milestones, work packages | `fixed-decisions.md`, `milestones/M<n>.md`, `wp/WP-<n>.md` | Lead planner |
 | The pull request | `pr.md` (`templates/pr-body.md`), then GitHub. Its body ends with `Request: <id>` | Coordinator |
 
-Never write a secret, a token or `.env` content into any of these files.
-
 ## 3. When the coordinator updates which file
 
-Keep the board true after each step. A board that lags is worse than none.
+Keep the board true after each step. A board that lags is worse than none. Never write a secret, a token or `.env` content into a request's file.
 
 | Moment | Update |
 |---|---|
-| The request starts (`devflow start`, which makes an empty `board.md`) | Write `request.md` |
+| The request starts (`devflow start`, which makes an empty `board.md`) | Write `request.md`, then `notes.md` (under `## All`: every warning all agents need, or `none`) |
 | The person answers a question | `request.md`, under questions and answers |
 | The plan is ready | Fill the task table in `board.md` from the plan: every task `todo` |
 | A developer starts | The task is `dev`, with its branch |
@@ -98,7 +98,3 @@ A work package uses the same words: `dev` is planning or building, `review` is a
 ```
 - <what to do, one line> (from <id>)
 ```
-
-## 5. The lifecycle of a request
-
-The steps are in [README.md](README.md), "The flow in 8 steps"; `ORCHESTRATE.md` adds milestones and work packages for large requests. `/build status` shows where every request stands, from `devflow status` ([protocol.md](protocol.md) section 9).

@@ -1,5 +1,6 @@
 // `devflow linear next`: the next issue to pick up, with reasons. All of it is read live.
 import type { Command, Ctx } from "../../core/context.ts";
+import { knownKeys } from "../../core/key.ts";
 import { answer, Refusal, UsageError } from "../../core/output.ts";
 import { allPages, type LinearClient } from "../client.ts";
 import * as gql from "../gql/read.ts";
@@ -69,6 +70,7 @@ async function run(ctx: Ctx, args: string[]): Promise<void> {
     ctx.out("NONE no started project has unfinished issues");
     return;
   }
+  const keys = knownKeys(ctx.env, ctx.cwd);
   const own = issues.filter((i) => i.project?.id === project.id);
   const milestones = await milestonesOf(client, project.id);
   const blockers = await readBlockers(
@@ -79,19 +81,20 @@ async function run(ctx: Ctx, args: string[]): Promise<void> {
   const { pick, skipped } = choose({ milestones, issues: own, blockers, questions, rules });
 
   if (pick === null) {
-    ctx.out(answer(`NONE nothing in project ${project.name} can be picked up`));
+    ctx.out(answer(`NONE nothing in project ${project.name} can be picked up`, keys));
   } else {
     const { issue, milestone, milestoneNo, place, of } = pick;
-    ctx.out(answer(`NEXT ${issue.identifier} ${issue.title}`));
+    ctx.out(answer(`NEXT ${issue.identifier} ${issue.title}`, keys));
     ctx.out(
       answer(
         `why: project ${project.name}, milestone ${milestone.name} (${milestoneNo} of ${pick.milestones}), ${place} of ${of} there in manual order`,
+        keys,
       ),
     );
   }
   printList(
     ctx,
-    skipped.map((s) => answer(`skipped ${s.identifier}: ${s.reasons.join("; ")}`)),
+    skipped.map((s) => answer(`skipped ${s.identifier}: ${s.reasons.join("; ")}`, keys)),
   );
 }
 

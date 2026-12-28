@@ -58,6 +58,25 @@ function repo(dir: string): string {
   return join(dir, "wt");
 }
 
+describe("readInput and a broken key", () => {
+  const broken = `${KEY.slice(0, 6)}\n${KEY.slice(6)}`;
+
+  it.each([
+    ["the known key without the shape, broken", broken],
+    ["a shaped key, broken", `${SHAPED.slice(0, 12)}\n${SHAPED.slice(12)}`],
+  ])("refuses %s", (_, key) => {
+    const root = project();
+    put(join(root, "c.md"), `found ${key} here\n`);
+    expect(refused(() => readInput(at(root), "c.md"))).toContain("the text holds a Linear key");
+  });
+
+  it("writes a file without the known key, broken or not", () => {
+    const root = project();
+    const path = writeText(at(root), "x", `a ${broken} b ${KEY} c`);
+    expect(readFileSync(path, "utf8")).toBe("a [key] b [key] c");
+  });
+});
+
 describe("readInput", () => {
   it("reads a file in the project, named from the folder the command runs in", () => {
     const root = project();

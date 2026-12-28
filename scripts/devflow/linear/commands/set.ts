@@ -2,9 +2,10 @@ import type { Command, Ctx } from "../../core/context.ts";
 import { readInput, readInputFile } from "../../core/files.ts";
 import { knownKeys } from "../../core/key.ts";
 import {
+  ANSWER_MAX,
   clean,
   Failure,
-  hasKeyShape,
+  holdsKey,
   ok,
   Refusal,
   SetupRefusal,
@@ -18,6 +19,7 @@ import {
   connect,
   issueRef,
   type LiveIssue,
+  notArchived,
   notDeleted,
   noteRefused,
   notRefusedBefore,
@@ -123,8 +125,7 @@ async function describe(
   const description = body?.text ?? appendSection(issue.description ?? "", section as string);
   // A section carries the text from Linear with it, which readInput never saw. A key in it would
   // be kept in the queue, or be masked there and then sent in place of the text.
-  const keys = knownKeys(ctx.env, ctx.cwd);
-  if (hasKeyShape(description) || keys.some((key) => description.includes(key))) {
+  if (holdsKey(description, knownKeys(ctx.env, ctx.cwd))) {
     throw new Refusal(
       `the description of ${issue.identifier} holds a Linear key or text like one; remove it in Linear`,
     );
@@ -190,8 +191,11 @@ export const command: Command = {
       ...(section === undefined ? [] : ["section added"]),
     ];
     const changes = done.length > 0;
+    // Whether anything was sent or queued before the blocker: a status that is there already is not.
+    let changed = changes;
     let shown = ref;
-    let waits = false;
+    let textWaits = false;
+    let blockerWaits = false;
 
     // A status, a label or an assignee: a person may change it too, so it is never sent later.
     if (assignee !== undefined || Object.keys(plain).length > 0) {
@@ -204,6 +208,7 @@ export const command: Command = {
         const look = async () => {
           const live = await readIssue(client, ref);
           notDeleted(live);
+          notArchived(live);
           const has = live.assignee;
           if (assignee !== undefined && has !== null && !ctx.settings.me.includes(has.id)) {
             throw new Refusal(`${live.identifier} is assigned to ${clean(has.displayName, 60)}`);
@@ -242,14 +247,16 @@ export const command: Command = {
           }
         }
         const text = await describe(ctx, live, body, section);
+        const input = {
+          ...change,
+          ...text.input,
+          ...(assignee === undefined ? {} : { assigneeId: me?.id ?? null }),
+        };
+        changed = Object.keys(input).length > 0;
         return {
           ref: live.identifier,
           id: live.id,
-          input: {
-            ...change,
-            ...text.input,
-            ...(assignee === undefined ? {} : { assigneeId: me?.id ?? null }),
-          },
+          input,
           base: text.base,
           appended: text.appended,
         };
@@ -258,6 +265,7 @@ export const command: Command = {
     } else if (changes) {
       const live = await beforeWrite(() => readIssue(client, ref));
       notDeleted(live);
+      notArchived(live);
       const text = await describe(ctx, live, body, section);
       const sent = await sendWrite(ctx, client, ids, {
         op: "issueUpdate",
@@ -268,7 +276,7 @@ export const command: Command = {
         ...(text.base === undefined ? {} : { base: text.base }),
         ...(text.appended ? { appended: true } : {}),
       });
-      if (sent.status === "queued") waits = true;
+      if (sent.status === "queued") textWaits = true;
       else shown = sent.ref;
     }
 
@@ -281,18 +289,23 @@ export const command: Command = {
           input: { issueId: blocker, relatedIssueId: ref, type: "blocks" },
           clientId: ctx.newId(),
         });
-        if (sent.status === "queued") waits = true;
+        if (sent.status === "queued") blockerWaits = true;
         else {
           const there = (sent.returned as { existing?: boolean }).existing === true;
           done.push(`${there ? "already " : ""}blocked by ${blocker}`);
         }
       } catch (error) {
-        if (!changes) throw error;
+        if (!changed) throw error;
         const why = error instanceof Error ? error.message : String(error);
         throw new Failure(`${shown} was changed, but the blocker ${blocker} was not set: ${why}`);
       }
     }
-    if (waits) return ok(ctx, shown, QUEUED);
+    if (textWaits || (blockerWaits && done.length === 0)) return ok(ctx, shown, QUEUED);
+    if (blockerWaits) {
+      // Something was changed already. The rest is cut to fit, never the part about the blocker.
+      const rest = `; blocker ${blocker} is queued`;
+      return ctx.out(`${clean(`OK ${shown} ${done.join(", ")}`, ANSWER_MAX - rest.length)}${rest}`);
+    }
     ok(ctx, shown, done.join(", "));
   },
 };

@@ -213,15 +213,36 @@ export async function readyRequest(p: Project, files: Record<string, string> = {
   put(p.cwd, { "a.txt": "a\n" });
   await p.git("add", "a.txt");
   await p.git("commit", "-q", "-m", "feat(web): add a [T1]");
+  const head = await p.git("rev-parse", "HEAD");
   put(p.request(DEMO), {
     "board.md": `# Board: ${DEMO}\n\n| Task | Title | Group | Status | Rounds | Branch |\n|---|---|---|---|---|---|\n| T1 | add a | G1 | merged | 1 | task-a |\n`,
-    "verify.md": "## Summary\nVerify: pass\n",
+    "verify.md": `## Summary\nVerify: pass\nCommit: ${head}\n`,
     "pr.md": `## Summary\nAdds a.\n\nRequest: ${DEMO}\n`,
     "follow-ups.md": "- [web] a made-up follow-up\n",
     issue: "ACME-14\n",
     ...files,
   });
   await p.git("switch", "-q", "main");
+}
+
+/**
+ * A program of the test's own, first on PATH: `body` runs before the real `name`, which it can
+ * call as "$REAL". Returns the variables for the run.
+ */
+export async function wrapper(
+  p: Pick<Project, "env">,
+  name: string,
+  body: string[],
+): Promise<{ PATH: string }> {
+  const found = await exec("bash", ["-c", `command -v ${name}`], tmpdir(), {
+    ...process.env,
+    PATH: p.env.PATH,
+  });
+  const real = found.out.trim();
+  if (real === "") throw new Error(`there is no ${name} to wrap`);
+  const dir = temp();
+  script(join(dir, name), [`REAL=${quoted(real)}`, ...body, 'exec "$REAL" "$@"']);
+  return { PATH: `${dir}:${p.env.PATH}` };
 }
 
 const temps: string[] = [];

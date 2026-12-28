@@ -88,7 +88,7 @@ describe("the lifecycle commands' place in the folder", () => {
     expect(namesTheFlow("rebuild the request")).toBe(false);
   });
 
-  it("runs five request.sh commands and five reading git commands, and no others", () => {
+  it("runs five request.sh commands and eight reading git commands, and no others", () => {
     expect([...STEPS]).toEqual(["overlap", "new", "pr", "next", "close"]);
     expect([...GIT_READS]).toEqual([
       "status",
@@ -96,6 +96,9 @@ describe("the lifecycle commands' place in the folder", () => {
       "symbolic-ref",
       "worktree list",
       "remote get-url",
+      "rev-list",
+      "merge-tree",
+      "diff-tree",
     ]);
   });
 });

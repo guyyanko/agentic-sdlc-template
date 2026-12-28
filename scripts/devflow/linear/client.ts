@@ -59,11 +59,12 @@ const CONTROLS = /[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g;
 
 /**
  * Remote text as one clean line of at most `max` characters. The key, and anything shaped like a
- * Linear key, is taken out after the cleaning, so a hidden character cannot split it, and before
- * the cut, so no half of it stays.
+ * Linear key, is taken out before the cleaning, which would part a broken or swallowed one for
+ * good, and again after it, and before the cut, so no half of it stays.
  */
 export function oneLine(text: string, max: number, key = ""): string {
-  let line = text.replace(INVISIBLE, "").replace(ANSI, " ").replace(CONTROLS, " ").trim();
+  let line = redact(text, key).replace(INVISIBLE, "").replace(ANSI, " ").replace(CONTROLS, " ");
+  line = line.trim();
   line = redact(line, key);
   const chars = Array.from(line);
   return chars.length <= max ? line : `${chars.slice(0, max - 1).join("")}…`;

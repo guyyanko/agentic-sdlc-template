@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -747,6 +748,482 @@ describe.concurrent("request.sh pr", () => {
   });
 });
 
+/** A commit on origin's build/<id> that the builder's checkout does not have. Returns its id. */
+async function onGitHub(w: World, how: "a plain commit" | "Update branch") {
+  if (how === "Update branch") await w.pushMain({ "m.txt": "main\n" });
+  const github = await w.clone(`github-${how.replace(/ /g, "-")}`);
+  await w.git(github, "switch", "-q", BR);
+  if (how === "Update branch") await w.git(github, "merge", "-q", "--no-edit", "origin/main");
+  else await w.commit(github, { "theirs.txt": "x\n" }, "feat: theirs");
+  await w.git(github, "push", "-q", "origin", BR);
+  return w.head(github);
+}
+
+/** The arguments of `pr`, with a body file in the world's own folder. */
+function prArgs(w: World, ...more: string[]) {
+  const body = join(w.tmp, "body.md");
+  writeFileSync(body, "text\n");
+  return ["pr", ID, "--title", "feat: a", "--body-file", body, ...more];
+}
+
+describe.concurrent("request.sh pr without --commit, when origin is ahead", () => {
+  it.each(["a plain commit", "Update branch"] as const)(
+    "fast-forwards to %s there, pushes the branch and opens the pull request",
+    async (how) => {
+      const w = await withTask();
+      const theirs = await onGitHub(w, how);
+      const r = await w.req(prArgs(w));
+      expect(r.out, r.err).toContain(`RESULT ${ID} PR_OPEN ${PR_URL}`);
+      expect(await w.head()).toBe(theirs);
+      expect(await w.remoteSha(BR)).toBe(theirs);
+    },
+  );
+});
+
+/**
+ * A program of the test's own, first on PATH: `body` runs before the real `name`, which it can call
+ * as "$REAL". `once <cmd>` in it runs <cmd> the first time only.
+ */
+async function wrapper(w: World, name: string, body: string[]) {
+  const real = (await exec("bash", ["-c", `command -v ${name}`], w.tmp, w.env())).out.trim();
+  if (real === "") throw new Error(`there is no ${name} to wrap`);
+  const dir = join(w.tmp, `wrap-${name}`);
+  mkdirSync(dir);
+  const once = `once() { [ -e '${dir}/done' ] && return 0; : > '${dir}/done'; "$@" >&2; }`;
+  const lines = ["#!/usr/bin/env bash", `REAL='${real}'`, once, ...body, 'exec "$REAL" "$@"', ""];
+  writeFileSync(join(dir, name), lines.join("\n"));
+  chmodSync(join(dir, name), 0o755);
+  return { PATH: `${dir}:${w.env().PATH}` };
+}
+
+const COMMIT_NOW = "commit -q --allow-empty -m 'feat: meanwhile'";
+
+/** A check that leaves a mark, and whether it ran. */
+function marked(w: World) {
+  const mark = join(w.tmp, "check-ran");
+  return { env: { TEAM_CHECK_CMD: `touch '${mark}'` }, ran: () => existsSync(mark) };
+}
+
+const trees = (w: World) => {
+  const file = join(w.repo, ".build", "requests", ID, "checked-trees");
+  return existsSync(file) ? readFileSync(file, "utf8") : "";
+};
+
+describe.concurrent("request.sh pr --commit", () => {
+  it("exits 2 for anything but a full commit id, before anything changes", async () => {
+    const w = await withTask();
+    await w.pushMain({ "m.txt": "main\n" });
+    const head = await w.head();
+    const origin = await w.remoteSha(BR);
+    const check = marked(w);
+    const bad = ["", head.slice(0, 39), `${head}0`, "HEAD", BR, "g".repeat(40), `${head}\nx`];
+    for (const more of [["--commit"], ...bad.map((value) => ["--commit", value])]) {
+      const r = await w.req(prArgs(w, ...more), w.repo, check.env);
+      expect(r.code, JSON.stringify(more)).toBe(2);
+      expect(r.out, JSON.stringify(more)).toBe("");
+    }
+    expect(await w.head()).toBe(head);
+    expect(await w.remoteSha(BR)).toBe(origin);
+    expect(check.ran()).toBe(false);
+    expect(w.ghCalls()).toBe("");
+    // Control: the whole id is taken, also in capitals.
+    const r = await w.req(prArgs(w, "--commit", head.toUpperCase()), w.repo, check.env);
+    expect(r.out, r.err).toContain(`RESULT ${ID} PR_OPEN ${PR_URL}`);
+    expect(check.ran()).toBe(true);
+  });
+
+  it("names the option and what it refuses in the usage text", async () => {
+    const w = await world();
+    const usage = (await w.req(["--help"])).out;
+    for (const words of ["[--commit <full commit id>]", "origin_ahead", "branch_moved, dirty"]) {
+      expect(usage).toContain(words);
+    }
+  });
+
+  it.each([
+    ["nothing changed", "true", `PR_OPEN ${PR_URL}`],
+    ["a commit was made", `"$REAL_GIT" ${COMMIT_NOW}`, "REFUSED branch_moved"],
+    ["a file was written", "touch stray.txt", "REFUSED dirty"],
+    ["another branch was taken", `"$REAL_GIT" switch -q -c other`, "REFUSED not_on_request_branch"],
+  ])("looks again once it has the lock: %s while it waited", async (_, change, answer) => {
+    const w = await withTask();
+    const head = await w.head();
+    const origin = await w.remoteSha(BR);
+    await w.pushMain({ "m.txt": "main\n" });
+    const lock = join(w.repo, ".git", "team-integrate.lock");
+    mkdirSync(lock);
+    // A live owner: this test. The wrapped `sleep` of the wait makes the change and frees the lock.
+    writeFileSync(join(lock, "pid"), `${process.pid}\n`);
+    const env = await wrapper(w, "sleep", [
+      "REAL_GIT=git",
+      `once ${change.split(" ")[0] === "true" ? "true" : `eval ${JSON.stringify(change)}`}`,
+      `rm -rf '${lock}'`,
+      "exit 0",
+    ]);
+    const check = marked(w);
+    const r = await w.req(prArgs(w, "--commit", head), w.repo, { ...env, ...check.env });
+    expect(r.out, r.err).toContain(`RESULT ${ID} ${answer}`);
+    if (answer.startsWith("REFUSED")) {
+      expect(check.ran()).toBe(false);
+      expect(await w.remoteSha(BR)).toBe(origin);
+      expect(w.ghCalls()).toBe("");
+      // It stopped before the merge of main.
+      expect(await w.git(w.repo, "rev-list", "--merges", "HEAD")).toBe("");
+    }
+  });
+
+  it.each(["a plain commit", "Update branch"] as const)(
+    "refuses %s on origin and neither moves, checks nor pushes anything",
+    async (how) => {
+      const w = await withTask();
+      const head = await w.head();
+      const theirs = await onGitHub(w, how);
+      const check = marked(w);
+      const r = await w.req(prArgs(w, "--commit", head), w.repo, check.env);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`RESULT ${ID} REFUSED origin_ahead`);
+      const advice = r.err.split("\n").find((line) => line.includes("request.sh sync"));
+      expect(advice).toContain(`request.sh sync ${ID}, then publish again`);
+      expect(advice?.length).toBeLessThanOrEqual(200);
+      expect(await w.head()).toBe(head);
+      expect(await w.remoteSha(BR)).toBe(theirs);
+      expect(check.ran()).toBe(false);
+      expect(w.ghCalls()).toBe("");
+    },
+  );
+
+  it("refuses origin's old head after next, although this checkout pushed it last", async () => {
+    const w = await withTask();
+    const old = await w.head();
+    await w.pushMain({ "a.txt": "x\n" });
+    expect((await w.req(["next", ID], w.repo, { STUB_GH_VIEW: view("MERGED", old) })).code).toBe(0);
+    const head = await w.commit(w.repo, { "b.txt": "b\n" });
+    expect(w.lastPush()).toBe(old);
+    const r = await w.req(prArgs(w, "--commit", head));
+    expect(r.out, r.err).toContain(`RESULT ${ID} REFUSED origin_ahead`);
+    expect(await w.remoteSha(BR)).toBe(old);
+    // Without the option it replaces its own last push, as before.
+    const plain = await w.req(prArgs(w));
+    expect(plain.out, plain.err).toContain("PR_OPEN");
+    expect(await w.remoteSha(BR)).toBe(head);
+  });
+
+  it("pushes the checked merge of a newer main, and remembers that id", async () => {
+    const w = await withTask();
+    const head = await w.head();
+    const mainSha = await w.pushMain({ "m.txt": "main\n" });
+    const r = await w.req(prArgs(w, "--commit", head));
+    expect(r.out, r.err).toContain(`RESULT ${ID} PR_OPEN ${PR_URL}`);
+    const pushed = await w.remoteSha(BR);
+    expect(await w.git(w.repo, "rev-parse", `${pushed}^@`)).toBe(`${head}\n${mainSha}`);
+    expect(pushed).toBe(await w.head());
+    expect(w.lastPush()).toBe(pushed);
+    expect(trees(w)).toContain(await w.git(w.repo, "rev-parse", `${pushed}^{tree}`));
+  });
+
+  const MERGE = '"merge -q --no-edit refs/remotes/origin/main"';
+  it.each([
+    [
+      "whose first parent is not the judged commit",
+      true,
+      [`[ "$*" = ${MERGE} ] && once "$REAL" ${COMMIT_NOW}`],
+    ],
+    [
+      "whose second parent is not the fetched main",
+      true,
+      [
+        `if [ "$*" = ${MERGE} ]; then`,
+        `  newer=$("$REAL" commit-tree -p refs/remotes/origin/main -m newer 'refs/remotes/origin/main^{tree}')`,
+        `  once "$REAL" update-ref refs/remotes/origin/main "$newer"`,
+        "fi",
+      ],
+    ],
+    [
+      "that was not needed, after a commit made just before",
+      false,
+      [
+        `[ "$*" = "merge-base --is-ancestor refs/remotes/origin/main HEAD" ] && once "$REAL" ${COMMIT_NOW}`,
+      ],
+    ],
+  ])("refuses, before the check, a merge %s", async (_, moved, body) => {
+    const w = await withTask();
+    // A tree that no check has seen, so that a check would run.
+    const head = await w.commit(w.repo, { "b.txt": "b\n" });
+    const origin = await w.remoteSha(BR);
+    if (moved) await w.pushMain({ "m.txt": "main\n" });
+    const check = marked(w);
+    const env = { ...(await wrapper(w, "git", body)), ...check.env };
+    const r = await w.req(prArgs(w, "--commit", head), w.repo, env);
+    expect(r.out, r.err).toContain(`RESULT ${ID} REFUSED branch_moved`);
+    expect(check.ran()).toBe(false);
+    expect(await w.remoteSha(BR)).toBe(origin);
+    expect(w.ghCalls()).toBe("");
+  });
+
+  it.each([
+    ["a commit", `git ${COMMIT_NOW}`],
+    ["a new file", "echo x > stray.txt"],
+    ["another branch", "git switch -q -c other"],
+  ])("refuses after a check that left %s, pushes nothing and records no tree", async (_, check) => {
+    const w = await withTask();
+    const head = await w.head();
+    const origin = await w.remoteSha(BR);
+    await w.pushMain({ "m.txt": "main\n" });
+    const before = trees(w);
+    const r = await w.req(prArgs(w, "--commit", head), w.repo, { TEAM_CHECK_CMD: check });
+    expect(r.out, r.err).toContain(`RESULT ${ID} REFUSED branch_moved`);
+    expect(await w.remoteSha(BR)).toBe(origin);
+    expect(w.ghCalls()).toBe("");
+    expect(trees(w)).toBe(before);
+  });
+
+  it("refuses a commit made while a recorded tree was skipped", async () => {
+    const w = await withTask();
+    const head = await w.head();
+    const origin = await w.remoteSha(BR);
+    expect((await w.req(["record-pass", ID, "T9"])).out).toContain("RECORDED");
+    const env = await wrapper(w, "git", [
+      `[ "$*" = "rev-parse ${head}^{tree}" ] && once "$REAL" ${COMMIT_NOW}`,
+    ]);
+    const check = marked(w);
+    const r = await w.req(prArgs(w, "--commit", head), w.repo, { ...env, ...check.env });
+    expect(r.out, r.err).toContain(`RESULT ${ID} REFUSED branch_moved`);
+    expect(check.ran()).toBe(false);
+    expect(readFileSync(join(w.repo, ".build", "requests", ID, "log"), "utf8")).toContain(
+      "pr check_skipped",
+    );
+    expect(await w.remoteSha(BR)).toBe(origin);
+    expect(w.ghCalls()).toBe("");
+  });
+
+  it("pushes the checked commit by its id, not what the branch holds by then", async () => {
+    const w = await withTask();
+    await w.pushMain({ "m.txt": "main\n" });
+    const env = await wrapper(w, "git", [`[ "$1" = push ] && once "$REAL" ${COMMIT_NOW}`]);
+    const r = await w.req(prArgs(w, "--commit", await w.head()), w.repo, env);
+    expect(r.out, r.err).toContain("PR_OPEN");
+    // Control: the branch did move on.
+    expect(await w.git(w.repo, "log", "-1", "--format=%s")).toBe("feat: meanwhile");
+    expect(await w.remoteSha(BR)).toBe(await w.git(w.repo, "rev-parse", "HEAD^"));
+  });
+
+  it("overwrites nothing and opens no pull request when origin moved since the fetch", async () => {
+    const w = await withTask();
+    const head = await w.head();
+    await w.pushMain({ "m.txt": "main\n" });
+    const other = await w.clone("other");
+    await w.git(other, "switch", "-q", BR);
+    const theirs = await w.commit(other, { "theirs.txt": "x\n" });
+    const env = { TEAM_CHECK_CMD: `git -C '${other}' push -q origin ${BR}` };
+    const r = await w.req(prArgs(w, "--commit", head), w.repo, env);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`RESULT ${ID} PUSH_FAILED`);
+    expect(await w.remoteSha(BR)).toBe(theirs);
+    expect(w.lastPush()).toBe(head);
+    expect(w.ghCalls()).toBe("");
+  });
+
+  it("prints the push of the id with TEAM_DRY_RUN=1 and changes nothing on origin", async () => {
+    const w = await withTask();
+    const origin = await w.remoteSha(BR);
+    const head = await w.commit(w.repo, { "b.txt": "b\n" });
+    const r = await w.req(prArgs(w, "--commit", head), w.repo, { TEAM_DRY_RUN: "1" });
+    expect(r.out, r.err).toContain(`DRY-RUN git push origin ${head}:refs/heads/${BR}\n`);
+    expect(r.out).toContain(`RESULT ${ID} DRY_RUN`);
+    expect(await w.remoteSha(BR)).toBe(origin);
+    expect(w.lastPush()).toBe(origin);
+  });
+});
+
+const MERGE_MAIN = "merge -q --no-edit refs/remotes/origin/main";
+
+describe.concurrent("request.sh pr --commit: what the merge of main holds", () => {
+  const REBUILD = "echo rebuilt > pnpm-lock.yaml";
+
+  /** The lockfile conflicts with a newer main, so merge_main rebuilds it and commits. */
+  async function lockfileConflict(files: Record<string, string> = {}) {
+    const w = await withTask();
+    const head = await w.commit(w.repo, { "pnpm-lock.yaml": "ours\n", ...files });
+    const mainSha = await w.pushMain({ "pnpm-lock.yaml": "theirs\n" });
+    return { w, head, mainSha, origin: await w.remoteSha(BR) };
+  }
+
+  it("publishes the merge with the rebuilt lockfile (control)", async () => {
+    const { w, head, mainSha } = await lockfileConflict();
+    const r = await w.req(prArgs(w, "--commit", head), w.repo, { TEAM_LOCKFILE_CMD: REBUILD });
+    expect(r.out, r.err).toContain(`RESULT ${ID} PR_OPEN ${PR_URL}`);
+    const pushed = await w.remoteSha(BR);
+    expect(await w.git(w.repo, "rev-parse", `${pushed}^@`)).toBe(`${head}\n${mainSha}`);
+    expect(await w.git(w.repo, "show", `${pushed}:pnpm-lock.yaml`)).toBe("rebuilt");
+  });
+
+  const gitlink = 'git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),sub"';
+  const hidden = '[submodule "sub"]\n\tpath = sub\n\turl = ./nowhere\n\tignore = all\n';
+  it.each<[string, string, Record<string, string>]>([
+    ["a new file", "echo x > extra.txt && git add extra.txt", {}],
+    ["a changed file", "echo changed > a.txt && git add a.txt", {}],
+    ["a submodule that .gitmodules hides", `mkdir sub && ${gitlink}`, { ".gitmodules": hidden }],
+  ])(
+    "refuses, before the check, %s staged while the lockfile was rebuilt",
+    async (_, stage, files) => {
+      const { w, head, origin } = await lockfileConflict(files);
+      const check = marked(w);
+      const env = { ...check.env, TEAM_LOCKFILE_CMD: `${REBUILD} && ${stage}` };
+      const r = await w.req(prArgs(w, "--commit", head), w.repo, env);
+      expect(r.out, r.err).toContain(`RESULT ${ID} REFUSED branch_moved`);
+      expect(check.ran()).toBe(false);
+      expect(await w.remoteSha(BR)).toBe(origin);
+      expect(w.ghCalls()).toBe("");
+    },
+  );
+
+  it("refuses a merge that committed a conflict in another file as git wrote it", async () => {
+    const w = await withTask();
+    const head = await w.head();
+    const origin = await w.remoteSha(BR);
+    await w.pushMain({ "a.txt": "theirs\n" });
+    const env = await wrapper(w, "git", [
+      `if [ "$*" = "${MERGE_MAIN}" ]; then`,
+      `  tree=$("$REAL" merge-tree --write-tree ${head} "$("$REAL" rev-parse refs/remotes/origin/main)" | head -1)`,
+      `  made=$("$REAL" commit-tree "$tree" -p HEAD -p refs/remotes/origin/main -m merge)`,
+      `  "$REAL" reset -q --hard "$made"; exit 0`,
+      "fi",
+    ]);
+    const r = await w.req(prArgs(w, "--commit", head), w.repo, env);
+    expect(r.out, r.err).toContain(`RESULT ${ID} REFUSED branch_moved`);
+    expect(await w.remoteSha(BR)).toBe(origin);
+  });
+
+  it("is not moved by a replace ref that shows a clean merge in place of the real one", async () => {
+    const w = await withTask();
+    const head = await w.head();
+    const origin = await w.remoteSha(BR);
+    await w.pushMain({ "m.txt": "main\n" });
+    const env = await wrapper(w, "git", [
+      `if [ "$*" = "${MERGE_MAIN}" ]; then`,
+      `  "$REAL" "$@" || exit 1`,
+      `  clean=$("$REAL" rev-parse HEAD)`,
+      "  echo x > extra.txt",
+      `  "$REAL" add extra.txt && "$REAL" commit -q --amend --no-edit`,
+      `  "$REAL" replace HEAD "$clean"`,
+      `  "$REAL" reset -q && rm extra.txt; exit 0`,
+      "fi",
+    ]);
+    const r = await w.req(prArgs(w, "--commit", head), w.repo, env);
+    expect(r.out, r.err).toContain(`RESULT ${ID} REFUSED branch_moved`);
+    expect(await w.remoteSha(BR)).toBe(origin);
+  });
+});
+
+describe.concurrent("request.sh: a merge of main that git does not start", () => {
+  const argsFor = async (w: World, how: string) =>
+    how === "sync"
+      ? ["sync", ID]
+      : prArgs(w, ...(how === "pr --commit" ? ["--commit", await w.head()] : []));
+
+  it.each(["sync", "pr", "pr --commit"])(
+    "%s resets nothing when an edit made meanwhile is in the way, and says why",
+    async (how) => {
+      const w = await withTask();
+      await w.pushMain({ "README.md": "theirs\n" });
+      const head = await w.head();
+      const env = await wrapper(w, "git", [
+        `if [ "$*" = "${MERGE_MAIN}" ]; then`,
+        "  echo edited > README.md",
+        `  echo new > staged.txt && "$REAL" add staged.txt`,
+        "fi",
+      ]);
+      const check = marked(w);
+      const r = await w.req(await argsFor(w, how), w.repo, { ...env, ...check.env });
+      expect(r.code).toBe(1);
+      expect(r.out, r.err).toContain(`RESULT ${ID} REFUSED dirty`);
+      expect(r.err).toContain("would be overwritten by merge");
+      expect(r.err).toContain("Nothing was reset");
+      expect(readFileSync(join(w.repo, "README.md"), "utf8")).toBe("edited\n");
+      expect(await w.git(w.repo, "status", "--porcelain")).toBe("M README.md\nA  staged.txt");
+      expect(await w.head()).toBe(head);
+      expect(check.ran()).toBe(false);
+      expect(w.ghCalls()).toBe("");
+    },
+  );
+
+  it.each(["sync", "pr"])(
+    "%s says FAILED merge, not CONFLICT, when nothing is uncommitted",
+    async (how) => {
+      const w = await withTask();
+      await w.pushMain({ "m.txt": "main\n" });
+      const env = await wrapper(w, "git", [
+        `[ "$*" = "${MERGE_MAIN}" ] && { echo "made-up: git would not" >&2; exit 128; }`,
+      ]);
+      const r = await w.req(await argsFor(w, how), w.repo, env);
+      expect(r.out, r.err).toContain(`RESULT ${ID} FAILED merge`);
+      expect(r.err).toContain("made-up: git would not");
+      expect(w.ghCalls()).toBe("");
+    },
+  );
+});
+
+describe.concurrent("request.sh: a failed check loses no work", () => {
+  const failing = (before: string) => ({
+    TEAM_CHECK_CMD: `${before}; false`,
+    TEAM_CHECK_ATTEMPTS: "1",
+  });
+  const run = async (w: World, how: string, env: Record<string, string>) => {
+    const pinned = how === "pr --commit" ? ["--commit", await w.head()] : [];
+    const args = how === "sync" ? ["sync", ID] : prArgs(w, ...pinned);
+    const r = await w.req(args, w.repo, env);
+    expect(r.out, r.err).toContain(`RESULT ${ID} CHECK_FAILED`);
+    return r;
+  };
+
+  it.each(["pr", "pr --commit", "sync"])(
+    "%s keeps a commit made during a check that fails",
+    async (how) => {
+      const w = await withTask();
+      await w.pushMain({ "m.txt": "main\n" });
+      const origin = await w.remoteSha(BR);
+      const r = await run(w, how, failing(`git ${COMMIT_NOW}`));
+      expect(await w.git(w.repo, "log", "-1", "--format=%s")).toBe("feat: meanwhile");
+      expect(r.err).toContain("left as it is");
+      expect(await w.remoteSha(BR)).toBe(origin);
+    },
+  );
+
+  it.each(["pr", "pr --commit"])(
+    "%s keeps that commit also when main had not moved",
+    async (how) => {
+      const w = await withTask();
+      // A tree that no check has seen: otherwise there would be no check to fail.
+      await w.commit(w.repo, { "b.txt": "b\n" });
+      const r = await run(w, how, failing(`git ${COMMIT_NOW}`));
+      expect(await w.git(w.repo, "log", "-1", "--format=%s")).toBe("feat: meanwhile");
+      expect(r.err).toContain("left as it is");
+    },
+  );
+
+  it.each(["pr", "pr --commit", "sync"])(
+    "%s moves no branch that the check switched to",
+    async (how) => {
+      const w = await withTask();
+      const mainSha = await w.pushMain({ "m.txt": "main\n" });
+      const r = await run(w, how, failing("git switch -q -c other"));
+      expect(await w.branchNow()).toBe("other");
+      expect(await w.git(w.repo, "rev-parse", "HEAD^2")).toBe(mainSha);
+      expect(r.err).toContain("left as it is");
+    },
+  );
+
+  it("pr --commit keeps an uncommitted edit and still takes its merge back", async () => {
+    const w = await withTask();
+    await w.pushMain({ "m.txt": "main\n" });
+    const head = await w.head();
+    const r = await run(w, "pr --commit", failing("echo edited > README.md"));
+    expect(await w.head()).toBe(head);
+    expect(readFileSync(join(w.repo, "README.md"), "utf8")).toBe("edited\n");
+    expect(r.err).not.toContain("left as it is");
+  });
+});
+
 describe.concurrent("request.sh sync and push", () => {
   it("says up_to_date when main has not moved, and refuses a dirty checkout or another branch", async () => {
     const w = await withTask();
@@ -1154,6 +1631,17 @@ describe.concurrent("request.sh close", () => {
     await w.git(cwd, "fetch", "-q", "origin", "main");
     await w.git(cwd, "merge", "-q", "--no-edit", ...how, "origin/main");
   };
+  /** A merge made by hand: these two parents and the content of `content`, as build/<id>'s tip. */
+  const mergeCommit = async (w: World, a: string, b: string, content: string) => {
+    const tree = `${content}^{tree}`;
+    const merge = await w.git(w.repo, "commit-tree", "-p", a, "-p", b, "-m", "merge", tree);
+    await w.git(w.repo, "reset", "-q", "--hard", merge);
+  };
+  /** A merge of `a` and `b` whose content is that of the older main, one commit below the newest. */
+  const takeBack = async (w: World, a: string, b: string, fetch = true) => {
+    if (fetch) await w.git(w.repo, "fetch", "-q", "origin", "main");
+    await mergeCommit(w, a, b, "origin/main~1");
+  };
   const closed = async (w: World, r: Ran) => {
     expect([r.code, r.err]).toEqual([0, ""]);
     expect(r.out).toContain(`RESULT ${ID} CLOSED\n`);
@@ -1231,6 +1719,21 @@ describe.concurrent("request.sh close", () => {
         await w.git(w.repo, "commit", "-q", "--allow-empty", "-m", "chore: nothing");
       },
     ],
+    [
+      "a merge that takes main back to an older state",
+      (w) => takeBack(w, "origin/main", "origin/main~1"),
+    ],
+    [
+      "a merge that takes main back, with the older parent first",
+      (w) => takeBack(w, "origin/main~1", "origin/main"),
+    ],
+    [
+      "a merge that takes back the main a late sync below it brought in",
+      async (w) => {
+        await lateMerge(w);
+        await takeBack(w, "HEAD", "origin/main~1", false);
+      },
+    ],
   ])("refuses %s, and removes nothing", async (_, make) => {
     const w = await withTask();
     const prHead = await squashed(w);
@@ -1240,6 +1743,131 @@ describe.concurrent("request.sh close", () => {
     const r = await closeMerged(w, prHead);
     expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED unmerged_commits\n`]);
     expect(await kept(w)).toEqual(before);
+  });
+
+  it.each([
+    ["older", "origin/main~1", "origin/main"],
+    ["newer", "origin/main", "origin/main~1"],
+  ])("closes a merge of two mains, the %s first, that has the newer's content", async (_, a, b) => {
+    const w = await withTask();
+    const prHead = await squashed(w);
+    await w.pushMain({ "m.txt": "main\n" });
+    await w.git(w.repo, "fetch", "-q", "origin", "main");
+    await mergeCommit(w, a, b, "origin/main");
+    await closed(w, await closeMerged(w, prHead));
+  });
+
+  it.each([
+    ["shares no history", 1],
+    ["cannot be read", 128],
+  ])("removes nothing when git says a late merge's history %s", async (_, exit) => {
+    const w = await withTask();
+    const prHead = await squashed(w);
+    expect((await w.req(["sync", ID])).out).toContain("SYNCED");
+    const before = await kept(w);
+    const real = (await exec("bash", ["-c", "command -v git"], w.tmp, w.env())).out.trim();
+    write(join(w.tmp, "bin"), {
+      git: `#!/usr/bin/env bash\n[ "$1 $2" = "merge-base --all" ] && exit ${exit}\nexec "${real}" "$@"\n`,
+    });
+    chmodSync(join(w.tmp, "bin", "git"), 0o755);
+    const r = await closeMerged(w, prHead);
+    rmSync(join(w.tmp, "bin", "git"));
+    expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED unmerged_commits\n`]);
+    expect(await kept(w)).toEqual(before);
+  });
+
+  it.each(["x", "y"])(
+    "refuses a merge that takes main back to %s, one of two sides the head took in",
+    async (side) => {
+      const w = await withTask();
+      // Main is a merge of the sides x and y.
+      const c = await w.clone("sides");
+      const base = await w.head(c);
+      const x = await w.commit(c, { "x.txt": "x\n" });
+      await w.git(c, "reset", "-q", "--hard", base);
+      const y = await w.commit(c, { "y.txt": "y\n" });
+      await w.git(c, "merge", "-q", "--no-edit", x);
+      await w.git(c, "push", "-q", "origin", "main");
+      await w.git(w.repo, "fetch", "-q", "origin", "main");
+      // The pull request's head took in both.
+      const tree = "HEAD^{tree}";
+      const both = await w.git(
+        w.repo,
+        ...["commit-tree", "-p", "HEAD", "-p", x, "-p", y, "-m", "merge", tree],
+      );
+      await w.git(w.repo, "reset", "-q", "--hard", both);
+      const one = side === "x" ? x : y;
+      await mergeCommit(w, "HEAD", one, one);
+      const before = await kept(w);
+      const r = await closeMerged(w, both);
+      expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED unmerged_commits\n`]);
+      expect(await kept(w)).toEqual(before);
+    },
+  );
+
+  /**
+   * The builder's work from a shallow clone: main moved on twice, the branch took the newest in,
+   * then got five commits, and its pull request was squash-merged.
+   */
+  const shallowed = async (depth: number) => {
+    const w = await withTask();
+    await w.pushMain({ "m1.txt": "main\n" });
+    await w.pushMain({ "m2.txt": "main\n" });
+    expect((await w.req(["sync", ID])).out).toContain("SYNCED");
+    for (let n = 1; n <= 5; n++) await w.commit(w.repo, { [`more-${n}.txt`]: "x\n" });
+    await w.git(w.repo, "push", "-q", "origin", BR);
+    const prHead = await w.head();
+    const files = ["a.txt", ...[1, 2, 3, 4, 5].map((n) => `more-${n}.txt`)];
+    await w.pushMain(Object.fromEntries(files.map((f) => [f, "x\n"])));
+    const dir = join(w.tmp, "shallow");
+    await w.git(
+      w.tmp,
+      ...["clone", "-q", "--depth", `${depth}`, "--no-single-branch", `file://${w.origin}`, dir],
+    );
+    await w.git(dir, "switch", "-q", BR);
+    cpSync(join(w.repo, ".build"), join(dir, ".build"), { recursive: true });
+    expect(await w.git(dir, "rev-parse", "--is-shallow-repository")).toBe("true");
+    const close = () => w.req(["close", ID], dir, { STUB_GH_VIEW: view("MERGED", prHead) });
+    return { w, dir, prHead, close };
+  };
+  const SHALLOW =
+    `This clone is shallow: what a merge in ${BR} took in cannot be told. Nothing was removed. ` +
+    "Run git fetch --unshallow, then close again.\n";
+
+  it("closes a squash-merged branch in a shallow clone", async () => {
+    const { w, close } = await shallowed(1);
+    const r = await close();
+    expect([r.code, r.err]).toEqual([0, ""]);
+    expect(await w.remoteSha(BR)).toBe("");
+  });
+
+  it("removes nothing in a shallow clone for a merge that takes main back", async () => {
+    const { w, dir, prHead, close } = await shallowed(4);
+    // The older main, which the cut leaves without its tie to the branch.
+    const older = await w.git(dir, "rev-parse", "origin/main~2");
+    const merge = await w.git(
+      dir,
+      ...["commit-tree", "-p", "HEAD", "-p", older, "-m", "merge", `${older}^{tree}`],
+    );
+    await w.git(dir, "reset", "-q", "--hard", merge);
+    const r = await close();
+    expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED shallow_clone\n`]);
+    expect(await w.git(dir, "rev-parse", BR)).toBe(merge);
+    expect(await w.remoteSha(BR)).toBe(prHead);
+  });
+
+  it("keeps an ordinary late sync in a shallow clone, and closes once history is whole", async () => {
+    // Deep enough to merge in, and still not whole.
+    const { w, dir, prHead, close } = await shallowed(7);
+    await lateMerge(w, dir);
+    const r = await close();
+    expect([r.code, r.out]).toEqual([1, `RESULT ${ID} REFUSED shallow_clone\n`]);
+    expect(r.err).toBe(SHALLOW);
+    expect(await w.remoteSha(BR)).toBe(prHead);
+    await w.git(dir, "fetch", "-q", "--unshallow");
+    const again = await close();
+    expect([again.code, again.err]).toEqual([0, ""]);
+    expect(await w.remoteSha(BR)).toBe("");
   });
 
   const log = (w: World, id = ID) =>
@@ -1469,6 +2097,22 @@ exec "${real}" "$@"
       await expectMoved(w, r, "here", `origin's build/${ID}`);
       expect(await late(w, w.repo)).toBe("late");
       expect(await w.remoteSha(BR)).toBe("");
+    },
+  );
+
+  it.each(["switch", "update-ref"])(
+    "closes when the local branch is gone just before `git %s`",
+    async (moment) => {
+      const { w, prHead } = await claimed();
+      const restore = await meddle(w, moment, `"$G" -C "${w.repo}" update-ref -d refs/heads/${BR}`);
+      const r = await closeMerged(w, prHead);
+      await restore();
+      expect([r.code, r.err]).toEqual([0, ""]);
+      expect(r.out).toContain(`RESULT ${ID} CLOSED\n`);
+      expect(await w.gitMaybe(w.repo, "rev-parse", "-q", "--verify", `refs/heads/${BR}`)).toBe("");
+      expect(await w.remoteSha(BR)).toBe("");
+      expect(await w.remoteSha("claim/db-schema")).toBe("");
+      expect(w.meta()).toContain("status=done\n");
     },
   );
 

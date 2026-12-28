@@ -1,5 +1,6 @@
 // `devflow linear find`: search the local copy, after refreshing it.
 import type { Command, Ctx } from "../../core/context.ts";
+import { knownKeys } from "../../core/key.ts";
 import { answer, UsageError } from "../../core/output.ts";
 import { LinearError } from "../client.ts";
 import { type Copy, readCopy, refreshCopy } from "../copy.ts";
@@ -33,7 +34,13 @@ async function run(ctx: Ctx, args: string[]): Promise<void> {
   }
   const found = search(Object.values(copy.issues), words);
   if (found.length === 0) ctx.out("no issue matches");
-  else printList(ctx, found.map(boardLine));
+  else {
+    const keys = knownKeys(ctx.env, ctx.cwd);
+    printList(
+      ctx,
+      found.map((issue) => boardLine(issue, keys)),
+    );
+  }
 }
 
 export const command: Command = {

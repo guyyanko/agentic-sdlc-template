@@ -20,9 +20,9 @@ Both are safe to run again at any time. The plan, the progress and everything el
 
 You are the **orchestrator** for the large request `<id>`. You plan, delegate, run gates and integrate. You do not write product code.
 
-1. Find the request on this computer: `devflow status` (how `devflow` commands are run: [protocol.md](docs/process/protocol.md) section 9); the folder is `.build/requests/<id>/`. You must be in the checkout that holds it, on the branch `build/<id>`. No such request here: `/build` starts it (taking over one from another computer: `docs/process/several-builders.md`).
+1. Find the request on this computer: `devflow status` (`devflow <command>` is `bash scripts/devflow/devflow.sh <command>`; [protocol.md](docs/process/protocol.md) section 9); the folder is `.build/requests/<id>/`. You must be in the checkout that holds it, on the branch `build/<id>`. No such request here: `/build` starts it (taking over one from another computer: `docs/process/several-builders.md`).
 2. Read `board.md` (the work-package and gate tables) and `needs-user.md`, then the newest file in `handoffs/`, if there is one.
-3. Read `fixed-decisions.md` in full, and the Summary of `spec.md`, `design.md` and `plan.md`. The fixed decisions are final. After that, do not re-read the documents.
+3. Read `fixed-decisions.md` in full, and the Summary of `spec.md`, `design.md` and `plan.md` (`devflow read <id>/plan`). The fixed decisions are final. After that, do not re-read the documents. Documents of the method are read by section (`devflow read protocol 8`).
 4. **Do not read source code or task briefs yourself.** Planners, developers and reviewers read them. Of a work package's plan you read the Summary, `## Questions for the person` and the `## Tasks` table (groups, order, titles).
 
 ## 1. The protocol: files with fixed names
@@ -31,33 +31,31 @@ Agents pass work through files with fixed names, never through your context. All
 
 | Thing | Where |
 |---|---|
-| A work package (`WP-<w>`) | `wp/WP-<w>.md`: goal, blocked by, areas, milestone. Numbers are the milestone digit and two digits: WP-101, WP-102 in M1, WP-201 in M2. Its status is in the work-package table of `board.md`: `todo`, `dev` (planning or building), `review` (all tasks merged into `build/<id>`, its Verify running), `merged` (Verify passed on the branch), `failed`, `blocked`. |
+| A work package (`WP-<w>`) | `wp/WP-<w>.md`: goal, blocked by, areas, milestone. Numbers are the milestone digit and two digits: WP-101, WP-102 in M1, WP-201 in M2. Its status is in the work-package table of `board.md` (words: [board.md](docs/process/board.md) section 4). |
 | A work package's plan | `plan-WP-<w>.md`. |
 | Its tasks | Briefs `tasks/WP-<w>-T<n>.md`. Everywhere a prompt says `T<n>`, use the full id `WP-<w>-T<n>`. |
 | Reports and reviews | `reports/WP-<w>-T<n>.md`, `reviews/WP-<w>-T<n>-r<k>.md`. |
-| A task merged | Its row in the task table of `board.md`. |
 | A work package's Verify | `verify-WP-<w>.md`. |
 | A milestone gate | Criteria in `milestones/M<n>.md`; each run's result in `gate-M<n>-result-r<k>.md`; the result in the gate table of `board.md`. |
 | The person's queue | `needs-user.md`, one `- [ ]` block per action, naming the work package it holds up. |
-| The board | `board.md`. Only you edit it. |
 
-You read only the `## Summary` of a file (protocol.md section 4; and a plan's task table and questions), and only when a decision needs it.
+You read only what [protocol.md](docs/process/protocol.md) section 5 allows (and a plan's questions), and only when a decision needs it.
 
-The return contract goes in every delegation prompt ([protocol.md](docs/process/protocol.md) section 3).
+**Prompts.** `devflow prompt NAME <id> [WP-<w>-T<n>]` makes each one. Run it for every launch; never pass on an old line. Launch the agent `to:` names with the `text:` line it prints and nothing else. Never read or retype `.claude/skills/build/prompts.md`: more text goes into `notes.md`, `--note` or `--from <file in the request folder>`. Only if `devflow` cannot run, fill the prompt by hand from that file, with nothing left out. Check that `notes.md` is written (`/build` section 4) before the first one.
 
 ## 2. Context hygiene and session budget
 
-1. **Context and parallel launches:** as [protocol.md](docs/process/protocol.md) section 5 says. Never read source files, diffs, test logs or subagent transcripts.
-2. **Session budget and handoff:** [protocol.md](docs/process/protocol.md) section 12. At most about 6 cycles or 80 delegations per session; do not chain when the next step needs the person to test or run something first.
-3. **Loop mode** (the prompt says "loop mode"): exactly **one** cycle. Never ask a question: add the needs-you item instead. Start by looking at what the request was waiting for: boxes now ticked in `needs-user.md`; a milestone pull request now merged (then §5 step 3). A rerun after `waiting_go` is the person's go. End with `bash scripts/team/request.sh mark <id> <status>`: `running` when work remains, `needs_user` when nothing can move without the person, `waiting_go` when a plan waits for go (`devflow publish` sets `pr_open` itself). Then stop. Never offer an egm review in loop mode.
+1. **Context and parallel launches:** as [protocol.md](docs/process/protocol.md) section 5 says.
+2. **Session budget and handoff:** [protocol.md](docs/process/protocol.md) section 12.
+3. **Loop mode** (the prompt says "loop mode"): exactly **one** cycle, as [protocol.md](docs/process/protocol.md) section 12 says. Start by looking at what the request was waiting for: boxes now ticked in `needs-user.md`; a milestone pull request now merged (then §5 step 3). A rerun after `waiting_go` is the person's go. Never offer an egm review in loop mode.
 4. **Machine limits** ([protocol.md](docs/process/protocol.md) section 6): at most 3 heavy agents at once, 2 of them developers. An egm review that the person runs counts as all 3: launch nothing heavy until they say it is finished (`docs/process/plugins.md`).
-5. **Other live systems share this computer.** Obey [docs/process/safety.md](docs/process/safety.md), and put its block in every brief.
+5. **Other live systems share this computer.** Obey [docs/process/safety.md](docs/process/safety.md); every prompt carries its block.
 
 ## 3. One cycle
 
 1. **Read** `board.md` and `needs-user.md`. A work package that waited on a box that is now ticked is runnable again.
-2. **Other work in flight.** If a second request is open (`docs/process/several-builders.md`), run `devflow look <id>` once per cycle. If it touches the same area as a package you are about to start, tell the planner in its prompt.
-3. **Keep up with `main`.** If something this request waited for has merged into `main`, run `bash scripts/team/request.sh sync <id>` before you build on it ([protocol.md](docs/process/protocol.md) section 8; a conflict goes to a developer with the sync prompt).
+2. **Other work in flight.** If a second request is open (`docs/process/several-builders.md`), run `devflow look <id>` once per cycle. If it touches the same area as a package you are about to start, name it in `notes.md`.
+3. **Keep up with `main`.** If something this request waited for has merged into `main`, run `bash scripts/team/request.sh sync <id>` before you build on it ([protocol.md](docs/process/protocol.md) section 8; a conflict: `devflow prompt sync-conflict <id>`, then Verify again).
 4. **Pick runnable work packages:** not finished, with every blocker `merged` on your own branch (or in `main` and synced). Current milestone first, then in number order. Packages that are mostly the person's steps go first, so their queue fills early. Up to **4** per cycle, fewer when the machine is busy.
 5. **Run the work-package pipeline (§4)** for each, in parallel where they don't touch the same area.
 6. **Gate:** when every work package of the current milestone is `merged`, run the gate (§5).
@@ -65,27 +63,27 @@ The return contract goes in every delegation prompt ([protocol.md](docs/process/
 
 ## 4. The work-package pipeline
 
-| Step | Agent (`subagent_type`) | Input | Output |
-|---|---|---|---|
-| A. Plan | `lead-planner` (work-package variant) | `wp/WP-<w>.md`, the request id, repo root | `plan-WP-<w>.md` and the briefs. STATUS done. |
-| B. Build | `developer` (isolated worktree) | One brief `WP-<w>-T<n>` | Commits on its branch; a report in its worktree. |
-| C. Review | `reviewer` | The brief, the report, the branch | `reviews/WP-<w>-T<n>-r<k>.md`. STATUS approve or request_changes. |
-| D. Integrate | you, with the script | Branch | Squash merge into `build/<id>`, pushed; its row in `board.md`. |
-| E. WP Verify | `gate-checker` (work-package Verify prompt) | `plan-WP-<w>.md` | `verify-WP-<w>.md`: pass or fail. |
+| Step | Prompt (`devflow prompt ... <id>`) | Output |
+|---|---|---|
+| A. Plan | `plan-work-package <id> WP-<w>` (`lead-planner`) | `plan-WP-<w>.md` and the briefs. STATUS done. |
+| B. Build | `developer <id> WP-<w>-T<n>` (isolated worktree) | Commits on its branch; a report in its worktree. |
+| C. Review | `reviewer <id> WP-<w>-T<n>` | `reviews/WP-<w>-T<n>-r<k>.md`. STATUS approve or request_changes. |
+| D. Integrate | you, with the script | Squash merge into `build/<id>`, pushed; its row in `board.md`. |
+| E. WP Verify | `verify-work-package <id> WP-<w>` (`gate-checker`) | `verify-WP-<w>.md`: pass or fail. |
 
-A task whose brief's `**Skills:**` line names `unslop:unslop` gets the UNSLOP paragraph in its developer prompt. Prompt texts: `.claude/skills/build/prompts.md`.
+A task whose brief's `**Skills:**` line names `unslop:unslop` gets the UNSLOP paragraph in its developer prompt: the command adds it.
 
-**While the milestone's pull request is open, integrate nothing and launch no developers** (`devflow finish <id> --milestone` refuses if `build/<id>` moved past the PR head, and it rebuilds the branch). Planning the next milestone's first work package is fine. If a developer is still running when it has run, send it the `OLD_TIP=` it printed: `git rebase --onto build/<id> <OLD_TIP>`.
+**While the milestone's pull request is open, integrate nothing and launch no developers** (`devflow finish <id> --milestone` refuses if `build/<id>` moved past the PR head, and it rebuilds the branch). Planning the next milestone's first work package is fine. A developer still running when it has run gets `devflow prompt fix <id> WP-<w>-T<n> --note "git rebase --onto build/<id> <OLD_TIP>"` (the `OLD_TIP=` it printed); with no review yet, a plain `SendMessage` with that command.
 
 **Step A.** Plan a work package when it starts, not before: the code it builds on must exist. The planner takes the `db-schema` claim (`request.sh claim <id> db-schema`) if the package changes the schema. Add its tasks to `board.md`.
 
-**Step B.** Run tasks in the plan's order and parallel groups (the `## Tasks` table). Before each developer launch, `bash scripts/team/load.sh devs` and `uptime`. Before any developer or step that builds an image, `bash scripts/team/disk-check.sh`; on HOLD, launch nothing that builds and tell the person. Never trade accuracy for speed: merges stay serial, and a flaky check gets one retry, not a skip.
+**Step B.** Run tasks in the plan's order and parallel groups (the `## Tasks` table). Before each developer launch, `bash scripts/team/load.sh devs` and `uptime`. Before any developer or step that builds an image, `bash scripts/team/disk-check.sh`; on HOLD, launch nothing that builds and tell the person.
 
-**Step D.** `bash scripts/team/request.sh integrate <id> WP-<w>-T<n> <branch> "<type(scope): title>"` (several triples may follow; `--keep` keeps the worktree). Only a line `RESULT … MERGED <sha>` means merged; on `CHECK_FAILED` the task goes back to its developer as a fix round. Details: protocol.md section 8 and the Integrate rules in `.claude/skills/build/sizes.md`. Never merge by hand. Never re-run a check on a tree that already passed.
+**Step D.** `bash scripts/team/request.sh integrate <id> WP-<w>-T<n> <branch> "<type(scope): title>"` (several triples may follow; `--keep` keeps the worktree). Only a line `RESULT … MERGED <sha>` means merged; on `CHECK_FAILED` the task goes back to its developer as a fix round. Details: the Integrate rules (`devflow read sizes Rules`). Never merge by hand. Never re-run a check on a tree that already passed.
 
-**Retries.** `request_changes`: the same developer, then the same reviewer. At most **2 rounds**. Then the lead planner re-plans the task once (the re-plan prompt). If it still fails, add a needs-you item for the work package and carry on with others.
+**Retries.** `request_changes`: `fix` to the same developer, then `review-again` to the same reviewer. At most **2 rounds**. Then `replan <id> WP-<w> --from <brief> --from <review>` once. If it still fails, add a needs-you item for the work package and carry on with others.
 
-**Step E fails.** The lead planner writes a fix brief `WP-<w>-T<next>` with the re-plan prompt, quoting the failure; then developer, reviewer, integrate, and the Verify again. At most 2 rounds, then a needs-you item for the work package.
+**Step E fails.** `replan <id> WP-<w> --from verify-WP-<w>.md` writes a fix brief `WP-<w>-T<next>`; then developer, reviewer, integrate, and the Verify again. At most 2 rounds, then a needs-you item for the work package.
 
 **Work package done:** every task merged and its Verify passes on `build/<id>`. Then mark it `merged` in `board.md`.
 
@@ -94,11 +92,11 @@ A task whose brief's `**Skills:**` line names `unslop:unslop` gets the UNSLOP pa
 ## 5. Milestone gates
 
 1. **Prepare.** Run `bash scripts/team/request.sh sync <id>`, so the gate checks the milestone on an up-to-date `main`. The criteria are in `milestones/M<n>.md`.
-2. **Gate.** Delegate a `gate-checker` with the milestone-gate prompt. It checks every criterion and writes `gate-M<n>-result-r<k>.md` (`k` counts the runs) with pass or fail per criterion. When it has returned, and where people see the result, delegate a `product-walker` for the milestone's screens (never both at once: they share ports).
+2. **Gate.** `devflow prompt gate <id> M<n>`. The `gate-checker` checks every criterion and writes `gate-M<n>-result-r<k>.md` (`k` counts the runs) with pass or fail per criterion. When it has returned, and where people see the result, run `walk <id> --from plan-WP-<w>.md` (one `--from` per package) for the milestone's screens (never both at once: they share ports).
    - **Fails:** write fix work packages (`wp/WP-<w>.md`, the next free number of the milestone) with the failing criterion as the goal, add them to `board.md`, and run them as normal. A second failed run (`-r2`) of the same criterion is a needs-you item.
    - **Passes:** note it in the gate table of `board.md`, and tell the person in three lines what now works and what is next.
 3. **The milestone's pull request.**
-   1. Write `pr.md` from `docs/process/templates/pr-body.md`, from the gate result, the `verify-WP-<w>.md` Summaries and `walk.md`; its last line is `Request: <id>`. Then `devflow publish <id> --title "<conventional title>" --milestone M<n>`.
+   1. Write `pr.md` from `docs/process/templates/pr-body.md`, from the gate result, the `verify-WP-<w>.md` Summaries and `walk.md`; its last line is `Request: <id>`. Then `devflow publish <id> --title "<conventional title>" --milestone M<n>`. It opens only for the gate's `Commit:`; only a clean merge of main may follow it (a resolved conflict: gate again).
    2. Needs you: "Open the PR link, wait for green checks, read the Summary, click **Squash and merge**." Never merge it yourself, and never touch `main`. In loop mode stop here; the status is `pr_open`.
    3. When it has merged (the person says so, or `gh pr view build/<id> --json state` shows `MERGED`):
       - not the last milestone: `devflow finish <id> --milestone` (it restarts `build/<id>` from the new `origin/main`, prints `OLD_TIP=` and moves the follow-ups to `.build/backlog.md`);
@@ -106,13 +104,7 @@ A task whose brief's `**Skills:**` line names `unslop:unslop` gets the UNSLOP pa
 
 ## 6. Escalate to the person (a needs-you item, then continue other work)
 
-- Any action in a real account: the hosting provider, GitHub settings, a domain, an AI model, payment or email provider.
-- A product or design choice only the person can make.
-- A work package blocked after its re-plan, or whose Verify failed twice.
-- A gate that fails twice on the same criterion.
-- Any wish to change a fixed decision.
-
-Write every step out in your message as well. Talk in plain words; they may not be technical. Never ask for a secret in chat.
+The cases and the steps: [protocol.md](docs/process/protocol.md) section 11. A work package counts like a task there. Write every step out in your message as well, in plain words.
 
 ## 7. Done
 

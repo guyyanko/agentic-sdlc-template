@@ -1,7 +1,7 @@
 import type { Command, Ctx } from "../../core/context.ts";
 import { readInput } from "../../core/files.ts";
 import { knownKeys } from "../../core/key.ts";
-import { clean, Failure, hasKeyShape, ok, Refusal, UsageError } from "../../core/output.ts";
+import { clean, Failure, holdsKey, ok, Refusal, UsageError } from "../../core/output.ts";
 import { beforeWrite, connect, issueRef, QUEUED, sendWrite, writeWorkspace } from "../write.ts";
 
 const PRIORITIES: Record<string, number> = { urgent: 1, high: 2, medium: 3, low: 4, none: 0 };
@@ -59,7 +59,7 @@ function checkTitle(ctx: Ctx, title: string): void {
   if (length < 1 || length > TITLE_MAX || NOT_ONE_LINE.test(title)) {
     throw new UsageError(`the title must be one line of 1 to ${TITLE_MAX} characters`);
   }
-  if (hasKeyShape(title) || knownKeys(ctx.env, ctx.cwd).some((key) => title.includes(key))) {
+  if (holdsKey(title, knownKeys(ctx.env, ctx.cwd))) {
     throw new Refusal("the title holds a Linear key");
   }
 }

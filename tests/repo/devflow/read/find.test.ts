@@ -7,10 +7,12 @@ import {
   add,
   comment,
   issue,
+  KEY,
   otherTeam,
   read,
   type Setup,
   setup,
+  state,
   uid,
 } from "./helpers.ts";
 
@@ -34,6 +36,27 @@ describe("linear find", () => {
     expect(ids((await s.run("linear find LAMP harbour")).lines)).toEqual(["ACME-15", "ACME-10"]);
     expect(ids((await s.run("linear find acme-14 work-package")).lines)).toEqual(["ACME-14"]);
     expect((await s.run("linear find lamp nothing")).out).toBe("no issue matches\n");
+  });
+
+  it("lists active work first and finished issues last, title matches before the others", async () => {
+    const s = await setup();
+    const teamId = uid(1, 1);
+    s.world.states.push(
+      { id: uid(3, 70), teamId, name: "Triage", type: "triage", position: 0 },
+      { id: uid(3, 71), teamId, name: "Duplicate", type: "duplicate", position: 0 },
+    );
+    const lamp = (n: number, stateId: string) => add(s.world, n, { title: `Lamp ${n}`, stateId });
+    lamp(21, uid(3, 71));
+    lamp(22, state(s.world, "Canceled"));
+    lamp(23, state(s.world, "Done"));
+    lamp(24, state(s.world, "Backlog"));
+    lamp(25, uid(3, 70));
+    lamp(26, state(s.world, "Todo"));
+    lamp(27, state(s.world, "In Progress"));
+    add(s.world, 28, { description: "A lamp", stateId: state(s.world, "In Progress") });
+    expect(ids((await s.run("linear find lamp")).lines)).toEqual(
+      [27, 26, 25, 24, 23, 22, 21, 28].map((n) => `ACME-${n}`),
+    );
   });
 
   it("leaves archived issues out, and caps like board", async () => {
@@ -179,5 +202,15 @@ describe("linear find", () => {
 
   it("needs a word", async () => {
     expect((await (await setup()).run("linear find")).code).toBe(2);
+  });
+});
+
+describe("linear find with the known key in a title", () => {
+  it("prints no piece of it, also with an escape byte right before it", async () => {
+    const s = await setup();
+    issue(s.world, 14).title = `zebra \x1b${KEY} y`;
+    const r = await s.run("linear find zebra");
+    expect(r.out).toContain("zebra  ey] y");
+    expect(r.out).not.toContain(KEY.slice(1));
   });
 });

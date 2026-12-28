@@ -19,6 +19,14 @@ async function described() {
 
 const stateFolder = (s: { home: string }) => join(s.home, ".local", "state", "devflow", "acme-app");
 
+/** No four letters of the key, and no start of it left before the cut mark. */
+const expectNoPiece = (out: string, where: string) => {
+  for (let i = 0; i + 4 <= KEY.length; i++) {
+    expect(out, where).not.toContain(KEY.slice(i, i + 4));
+  }
+  expect(out, where).not.toMatch(/ te?s?…/);
+};
+
 describe("linear show ID", () => {
   it("shows the issue in about 12 lines", async () => {
     const s = await described();
@@ -226,6 +234,16 @@ describe("linear show ID body", () => {
     expect(existsSync(join(stateFolder(s), "fetched.json"))).toBe(false);
   });
 
+  it("writes no whole key to the file when a terminal link holds it", async () => {
+    const s = await setup();
+    const shaped = ["lin", "api", "x".repeat(40)].join("_");
+    const link = (key: string) => `\x1b]8;;https://example.com/?k=${key}\x1b\\docs`;
+    issue(s.world, 14).description = `see ${link(shaped)} and ${link(KEY)}`;
+    const r = await s.run("linear show ACME-14 body");
+    expect(r.code).toBe(0);
+    expect(read(printed(r))).toBe(`see ${link("[key]")} and ${link("[key]")}`);
+  });
+
   it("makes no path from a title, whatever it holds", async () => {
     const s = await setup();
     issue(s.world, 14).title = "../../x/\u0000y";
@@ -256,5 +274,54 @@ describe("linear show ID body", () => {
       `full text: ${join(folder, "ACME-14-body-4e5f6a7b.md")}`,
     ]);
     expect(readdirSync(folder)).toHaveLength(3);
+  });
+});
+
+// The key of these tests has no shape of a Linear key: only knowing it hides it.
+describe("linear show with the known key", () => {
+  it("prints no piece of it at any place across the cut of the title line", async () => {
+    const s = await setup();
+    let cut = 0;
+    let hidden = 0;
+    for (let before = 168; before < 198; before++) {
+      issue(s.world, 14).title = `${"n".repeat(before)} ${KEY}`;
+      const r = await s.run("linear show ACME-14");
+      expectNoPiece(r.out, `${before}`);
+      if (r.lines[0]?.endsWith("…")) cut++;
+      if (r.lines[0]?.includes("[key]")) hidden++;
+    }
+    expect(cut).toBeGreaterThan(0);
+    expect(hidden).toBeGreaterThan(0);
+  });
+
+  it("prints no piece of it with an escape byte right before it", async () => {
+    const s = await setup();
+    issue(s.world, 14).title = `x \x1b${KEY} y`;
+    issue(s.world, 14).description = `## Plan\n\nfound \x1b${KEY} here\n`;
+    const summary = await s.run("linear show ACME-14");
+    const section = await s.run("linear show ACME-14 Plan");
+    expect(summary.lines[0]).toBe("ACME-14 x  ey] y");
+    expect(section.out).toContain("found  ey] here");
+    expectNoPiece(summary.out + section.out, "escape");
+  });
+
+  it("hides it in the text of a section that comes from a comment", async () => {
+    const s = await setup();
+    comment(s.world, 14, `## Notes\nfound \x1b${KEY} here`, "2026-01-06T09:00:00.000Z");
+    const r = await s.run("linear show ACME-14 Notes");
+    expect(r.code, r.out + r.err).toBe(0);
+    // The escape byte takes the "[k" of the mark with it when the text is cleaned.
+    expect(r.out).toContain("found  ey] here");
+    expect(r.out).not.toContain(KEY.slice(1));
+  });
+
+  it("hides it in the name of a comment's author before that name is cut", async () => {
+    const s = await setup();
+    const author = s.world.users.find((u) => u.id === uid(2, 3));
+    Object.assign(author ?? {}, { displayName: `${"a".repeat(33)} ${KEY}` });
+    comment(s.world, 14, "## Notes\nx", "2026-01-06T09:00:00.000Z");
+    const r = await s.run("linear show ACME-14 Notes");
+    expect(r.code, r.out + r.err).toBe(0);
+    expectNoPiece(r.out, "author");
   });
 });
