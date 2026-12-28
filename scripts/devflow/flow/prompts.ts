@@ -17,7 +17,7 @@ export type Prompt = {
 };
 export type PromptFile = { prompts: Map<string, Prompt>; paragraphs: Map<string, string> };
 
-const ROLES = [
+export const ROLES = [
   "product-manager",
   "ux-designer",
   "lead-planner",
@@ -122,8 +122,10 @@ function parts(markdown: string): Part[] {
 function hiding(text: string): string[] {
   const out: string[] = [];
   if (/<!--|-->/.test(text)) out.push("a comment (<!-- or -->) is not allowed");
-  // Also one that opens on a list item or in a quote: "- ~~~".
-  if (/^\s*(?:(?:[-+*>]|\d+[.)])\s+)*(?:`{3,}|~{3,})/m.test(text)) {
+  if (/<!\[|\[\/\/\]:/.test(text)) out.push("a hidden part (<![ or [//]:) is not allowed");
+  // Also one that opens on a list item or in a quote: "- ~~~". Only spaces and tabs before it:
+  // "\s" runs over line ends, which takes square time on many blank lines.
+  if (/^[ \t]*(?:(?:>[ \t]*)|(?:[-+*]|\d+[.)])[ \t]+)*(?:`{3,}|~{3,})/m.test(text)) {
     out.push("a fence line is not allowed");
   }
   return out;

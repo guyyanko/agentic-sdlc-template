@@ -186,6 +186,10 @@ describe("parsePrompts", () => {
     ["the end of a comment alone", "<SAFETY>", "<SAFETY>\n-->", "a comment"],
     ["<SAFETY> in an inner fence", "<SAFETY>", "~~~\n<SAFETY>\n~~~", "a fence line"],
     ["a fence opened on a list item", "<SAFETY>", "- ~~~\n<SAFETY>", "a fence line"],
+    ["<![CDATA[ before the rules", "<SAFETY>", "<![CDATA[\n<SAFETY>", "a hidden part"],
+    ["a [//]: link around the rules", "<SAFETY>", "[//]: # (\n<SAFETY>\n)", "a hidden part"],
+    ["a fence in a quote without a space", "<SAFETY>", ">~~~\n<SAFETY>", "a fence line"],
+    ["a numbered item with a fence", "<SAFETY>", "1. ~~~\n<SAFETY>", "a fence line"],
     ["<SAFETY> twice", "<SAFETY>", "<SAFETY>\n<SAFETY>", "<SAFETY> stands twice"],
     ["<RETURN> twice", "<FROM>", "<FROM>\n<RETURN>", "<RETURN> stands twice"],
   ];
@@ -202,6 +206,14 @@ describe("parsePrompts", () => {
     const details = refused(() => parsePrompts(swap(GOOD, "Graph.", to)));
     expect(details.join("\n")).toContain(`paragraph CODEGRAPH: ${problem}`);
   });
+
+  it("reads 300,000 blank lines in a moment", () => {
+    // Square time takes more than a minute; the limit is far above what one pass needs on a busy computer.
+    const blank = swap(GOOD, "Graph.", `Graph.${"\n".repeat(300_000)}more`);
+    const start = performance.now();
+    parsePrompts(blank);
+    expect(performance.now() - start).toBeLessThan(8000);
+  }, 180_000);
 
   it.each(CONTRACT)("refuses a RETURN paragraph without its line %j", (line) => {
     const details = refused(() => parsePrompts(swap(GOOD, `${line}\n`, "")));

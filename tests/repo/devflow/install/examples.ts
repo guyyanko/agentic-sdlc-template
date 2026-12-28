@@ -1,6 +1,6 @@
 // One or more examples of every command the help text names, and a rig that runs them against the
 // fake. limits.test.ts and key-sweep.test.ts both work from this list.
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { HELP, LINEAR_HELP, main } from "../../../../scripts/devflow/cli.ts";
 import {
@@ -12,7 +12,7 @@ import {
   uid,
   type World,
 } from "../fake/index.ts";
-import { DEMO, readyRequest, turnIntoProject } from "../flow/helpers.ts";
+import { DEMO, put, readyRequest, turnIntoProject } from "../flow/helpers.ts";
 
 export type Kind =
   /** One answer line. */
@@ -79,6 +79,7 @@ export const EXAMPLES: Example[] = [
   { command: "look", args: ["look"], kind: "text" },
   { command: "status", args: ["status"], kind: "text" },
   { command: "read", args: ["read", `${DEMO}/verify`], kind: "text" },
+  { command: "prompt", args: ["prompt", "verify", DEMO], kind: "text" },
   {
     command: "start",
     args: "start other --kind feat --size small --issue ACME-14 --area web".split(" "),
@@ -88,7 +89,7 @@ export const EXAMPLES: Example[] = [
   { command: "finish", args: ["finish", DEMO], kind: "text" },
 ];
 
-const LIFECYCLE = ["look", "status", "read", "start", "publish", "finish"];
+const LIFECYCLE = ["look", "status", "read", "prompt", "start", "publish", "finish"];
 
 /**
  * A git project with an origin, the request `DEMO` ready for its pull request and much to say:
@@ -105,8 +106,19 @@ async function lifecycle(command: string, cwd: string, home: string, world: Worl
   // Two lines each in `look`, so more than it lists; more branches only make each run slower.
   const others = Array.from({ length: 11 }, (_, i) => `20260101-other-work-${i + 10}`);
   await project.otherPushes(others, { "apps/web/theirs.txt": "theirs\n" });
-  if (command === "publish" || command === "finish") {
+  if (command === "prompt") {
+    const repo = join(import.meta.dirname, "../../../..");
+    for (const name of [".claude/skills/build/prompts.md", ".claude/agents", "docs/process"]) {
+      cpSync(join(repo, name), join(cwd, name), { recursive: true });
+    }
+    put(project.request(DEMO), {
+      "plan.md": "## Summary\nA plan.\n",
+      "notes.md": `## All\n${"A made-up note.\n".repeat(200)}`,
+    });
+  }
+  if (command === "prompt" || command === "publish" || command === "finish") {
     await project.git("switch", "-q", `build/${DEMO}`);
+    if (command === "prompt") return project.env;
     const at = command === "publish" ? "In Progress" : "In Review";
     const state = world.states.find((s) => s.name === at);
     if (!state) throw new Error(`no state ${at}`);

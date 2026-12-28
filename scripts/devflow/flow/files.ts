@@ -256,14 +256,19 @@ export function newestReview(r: Request, stem: string): Review | null {
   return { ...newest, path: within(base, path, `reviews/${stem}`) };
 }
 
-/** The folder of each worktree that has a branch checked out. */
-async function worktreeOf(ctx: Ctx, branch: string): Promise<string | null> {
+/** The folder of the worktree that has the branch checked out; null when there is none there. */
+export async function worktreeOf(ctx: Ctx, branch: string): Promise<string | null> {
   const ran = await gitRead(ctx, "worktree list", "--porcelain");
   if (ran.code !== 0) throw new Failure(`git worktree list failed: ${clean(ran.err.trim(), 120)}`);
   for (const block of ran.out.split("\n\n")) {
     const lines = block.split("\n");
     if (lines.includes(`branch refs/heads/${branch}`)) {
-      return lines.find((line) => line.startsWith("worktree "))?.slice("worktree ".length) ?? null;
+      // A path with a line break in it goes on over the lines before HEAD: taken whole, not cut.
+      const head = lines.findIndex((line) => line.startsWith("HEAD "));
+      if (head < 0 || !lines[0]?.startsWith("worktree ")) return null;
+      const path = lines.slice(0, head).join("\n").slice("worktree ".length);
+      // Git still lists a folder that was removed by hand.
+      return entry(path) !== null ? path : null;
     }
   }
   return null;

@@ -1,6 +1,6 @@
 # Delegation prompts
 
-This file is the only source of the delegation prompts. A prompt is a `## ` section with a **For:** line; its name is the heading. The `prompt` command of devflow fills one from the request's files. Fill one by hand only when that command cannot run:
+This file is the only source of the delegation prompts. A prompt is a `## ` section with a **For:** line; its name is the heading. `devflow prompt NAME ID` fills one from the request's files and writes it to a file. Fill one by hand only when that command cannot run:
 
 1. Copy the text in the fence of the prompt you need.
 2. Put each paragraph of "Paragraphs" where its slot stands, and the value of "Filling by hand" for every other `<NAME>` slot.
@@ -452,7 +452,6 @@ Safety rules:
 ## fix
 - **For:** the same developer
 - **Takes:** task
-- **Needs:** `tasks/<TASK>.md`
 - **Ref:** `<TASK>`
 - **Status:** done | blocked | failed
 
@@ -476,7 +475,7 @@ Then commit on your branch, rerun the Verify commands and pnpm check, and update
 - **Status:** approve | request_changes | blocked
 
 ```
-You review <ID>/<TASK>. REPO_ROOT is <REPO_ROOT>. The brief is <REQ_DIR>/tasks/<TASK>.md and the developer's report is <REPORT>. The branch <BRANCH> is in <WORKTREE> (git worktree list shows it); make your own detached worktree for checks and mutation probes, and remove it when you finish. Run the Verify commands and pnpm check yourself; after a passing check on a clean tree run bash scripts/team/request.sh record-pass <ID> <TASK> from that worktree. Write <REQ_DIR>/reviews/<TASK>-r<ROUND>.md, starting with "## Summary", using docs/process/templates/review.md. Anything real but out of scope: append one line that begins with "- " to <REQ_DIR>/follow-ups.md.
+You review <ID>/<TASK>. REPO_ROOT is <REPO_ROOT>. The brief is <REQ_DIR>/tasks/<TASK>.md and the developer's report is <REPORT>. The branch is <BRANCH>. Its worktree, as git worktree list shows it: <WORKTREE>. Make your own detached worktree for checks and mutation probes, and remove it when you finish. Run the Verify commands and pnpm check yourself; after a passing check on a clean tree run bash scripts/team/request.sh record-pass <ID> <TASK> from that worktree. Write <REQ_DIR>/reviews/<TASK>-r<ROUND>.md, starting with "## Summary", using docs/process/templates/review.md. Anything real but out of scope: append one line that begins with "- " to <REQ_DIR>/follow-ups.md.
 Integration tests need TEST_DATABASE_URL from scripts/team/testpg.sh url.
 
 <FILES>
@@ -501,7 +500,7 @@ Safety rules:
 - **Status:** approve | request_changes | blocked
 
 ```
-You review <ID>/<TASK>, a sync branch. REPO_ROOT is <REPO_ROOT>. The brief is the developer's report, <REPORT>. The branch <BRANCH> is in <WORKTREE> (git worktree list shows it); make your own detached worktree for checks and mutation probes, and remove it when you finish. Check that every conflicted file keeps both sides' intent, that nothing else changed, and that the branch contains origin/main and the tip of build/<ID>.
+You review <ID>/<TASK>, a sync branch. REPO_ROOT is <REPO_ROOT>. The brief is the developer's report, <REPORT>. The branch is <BRANCH>. Its worktree, as git worktree list shows it: <WORKTREE>. Make your own detached worktree for checks and mutation probes, and remove it when you finish. Check that every conflicted file keeps both sides' intent, that nothing else changed, and that the branch contains origin/main and the tip of build/<ID>.
 Run the Verify commands and pnpm check yourself; after a passing check on a clean tree run bash scripts/team/request.sh record-pass <ID> <TASK> from that worktree. Write <REQ_DIR>/reviews/<TASK>-r<ROUND>.md, starting with "## Summary", using docs/process/templates/review.md. Anything real but out of scope: append one line that begins with "- " to <REQ_DIR>/follow-ups.md.
 Integration tests need TEST_DATABASE_URL from scripts/team/testpg.sh url.
 
