@@ -14,6 +14,7 @@ import {
   readIssue,
   sendWrite,
   updateNow,
+  writeWorkspace,
 } from "../write.ts";
 
 const FIELDS = ["state", "blocked-by", "assignee", "body", "section"];
@@ -123,6 +124,7 @@ export const command: Command = {
         : asked.state;
 
     const { client, ids } = connect(ctx);
+    await writeWorkspace(ctx, ids);
     const plain = await beforeWrite(async () => {
       const stateId = stateName === undefined ? undefined : await ids.state(stateName);
       const found = await ids.labels([...asked.add, ...asked.remove]);
@@ -164,6 +166,7 @@ export const command: Command = {
         }
         const text = describe(ctx, live, body, section);
         return {
+          ref: live.identifier,
           id: live.id,
           input: { ...plain, ...text.input, assigneeId: me?.id ?? null },
           base: text.base,

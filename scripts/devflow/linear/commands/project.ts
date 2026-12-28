@@ -14,12 +14,15 @@ import {
   connect,
   deliver,
   hasName,
+  liveWorkspace,
   milestonesOf,
+  NotKnown,
   projectExists,
   QUEUED,
   sendWrite,
   usesRememberedIds,
   type Write,
+  writeWorkspace,
 } from "../write.ts";
 
 const NAME_MAX = 200;
@@ -84,6 +87,7 @@ async function create(ctx: Ctx, args: string[]): Promise<void> {
   checkName(ctx, "name", plain[0] as string);
   const content = value === undefined ? undefined : readInput(ctx, value);
   const { client, ids } = connect(ctx);
+  await writeWorkspace(ctx, ids);
   const teamId = await beforeWrite(async () => {
     const team = await ids.team();
     if (await projectExists(client, team, name)) {
@@ -105,6 +109,7 @@ async function update(ctx: Ctx, args: string[]): Promise<void> {
   }
   const body = readInput(ctx, file);
   const { client, ids } = connect(ctx);
+  await writeWorkspace(ctx, ids);
   const projectId = await beforeWrite(() => ids.project(name));
   const input = { projectId, body, ...(health === undefined ? {} : { health }) };
   const clientId = ctx.newId();
@@ -162,6 +167,7 @@ async function milestone(ctx: Ctx, args: string[]): Promise<void> {
   checkName(ctx, "title", title);
   if (date !== undefined) checkDate(date);
   const { client, ids } = connect(ctx);
+  await writeWorkspace(ctx, ids);
   const projectId = await beforeWrite(async () => {
     const id = await ids.project(project);
     if (hasName(await milestonesOf(client, id), title)) {
@@ -184,7 +190,7 @@ async function milestone(ctx: Ctx, args: string[]): Promise<void> {
 async function complete(ctx: Ctx, args: string[]): Promise<void> {
   const [name] = parse(args, 1).plain as [string];
   const { client, ids } = connect(ctx);
-  const workspace = (await beforeWrite(() => ids.workspace())).id;
+  const workspace = await liveWorkspace(ctx, ids);
   await ctx.state.lock(QUEUE_LOCK, async () => {
     // A change that waits may add an issue to the project.
     if (queued(ctx.state).some((e) => e.workspace === workspace)) {
@@ -212,18 +218,16 @@ async function complete(ctx: Ctx, args: string[]): Promise<void> {
       workspace,
       attempted: false,
     });
+    if (result.rejected && usesRememberedIds(write)) ids.forget();
     if (result.status === "done") return;
     const { error } = result;
-    if (result.status === "keep" && result.maybeWritten) {
+    if ((result.status === "keep" && result.maybeWritten) || error instanceof NotKnown) {
       throw new Failure(
         `it is not known whether ${quoted(name)} was completed; run the command again`,
       );
     }
     if (error instanceof LinearError && error.kind === "unreachable") {
       throw new Failure(`nothing was queued or changed: ${error.message}`);
-    }
-    if (error instanceof LinearError && error.kind === "rejected" && usesRememberedIds(write)) {
-      ids.forget();
     }
     throw error;
   });

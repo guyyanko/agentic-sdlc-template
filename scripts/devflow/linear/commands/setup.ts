@@ -5,6 +5,7 @@ import { answer, clean, Failure, ok, Refusal, UsageError } from "../../core/outp
 import { allPages, type LinearClient, LinearError } from "../client.ts";
 import * as gql from "../gql/setup.ts";
 import { clientFor, noTeam } from "../read.ts";
+import { sameWorkspace, writableWorkspace } from "../workspace.ts";
 
 type Page<N> = { nodes: N[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
 type Label = {
@@ -96,22 +97,23 @@ function judge(want: string, labels: Label[]): Verdict {
   return { kind: "create", want: wanted, name, parentId: parent.id };
 }
 
-async function readStates(ctx: Ctx, client: LinearClient) {
-  const key = ctx.config.linear.team;
+/** `check` compares the workspace of the key, before anything else is made of the answer. */
+async function readStates(ctx: Ctx, client: LinearClient, check: boolean) {
+  const { team: key, workspace } = ctx.config.linear;
   let teamId = "";
-  let urlKey = "";
   const states = await allPages<{ name: string }>(async (after) => {
     const found = await client.query<{
       organization: { urlKey: string };
       teams: { nodes: { id: string; states: Page<{ name: string }> }[] };
     }>(gql.STATES, { key, after });
+    const compare = check ? sameWorkspace : writableWorkspace;
+    compare(found.organization.urlKey, workspace);
     const team = found.teams.nodes[0];
     if (team === undefined) throw noTeam(key);
     teamId = team.id;
-    urlKey = found.organization.urlKey;
     return team.states;
   });
-  return { teamId, urlKey, names: states.map((s) => s.name) };
+  return { teamId, names: states.map((s) => s.name) };
 }
 
 /** Labels of the team and of the workspace, live; another team's labels do not count. */
@@ -195,15 +197,10 @@ function list(ctx: Ctx, lines: string[], to: (line: string) => void): void {
 async function run(ctx: Ctx, args: string[]): Promise<void> {
   const check = args[0] === "--check";
   if (args.length > (check ? 1 : 0)) throw new UsageError("setup takes only --check");
-  const { workspace, states, labels } = ctx.config.linear;
+  const { states, labels } = ctx.config.linear;
   const client = clientFor(ctx);
 
-  const team = await readStates(ctx, client);
-  if (workspace !== undefined && team.urlKey !== workspace) {
-    throw new Refusal(
-      `the key opens the workspace "${clean(team.urlKey, 40)}", but devflow.config.json names "${clean(workspace, 40)}"`,
-    );
-  }
+  const team = await readStates(ctx, client, check);
   const known = await readLabels(ctx, client);
 
   const names = new Map<string, string>();

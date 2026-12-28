@@ -6,6 +6,7 @@ import { configHome, homeDir } from "../core/settings.ts";
 import { type LinearClient, LinearError } from "../linear/client.ts";
 import { createIds } from "../linear/ids.ts";
 import { clientFor } from "../linear/read.ts";
+import { sameWorkspace } from "../linear/workspace.ts";
 
 /** Nothing is taken from the cache of names: every answer is live. */
 function memory(): JsonStore {
@@ -62,11 +63,7 @@ async function run(ctx: Ctx, args: string[]): Promise<void> {
 
   const viewer = await ids.viewer();
   const { urlKey } = await ids.workspace();
-  if (workspace !== undefined && urlKey !== workspace) {
-    throw new Refusal(
-      `the key opens the workspace "${clean(urlKey, 40)}", but devflow.config.json names "${clean(workspace, 40)}"`,
-    );
-  }
+  sameWorkspace(urlKey, workspace);
   if (!ctx.settings.me.includes(viewer.id.toLowerCase())) {
     throw new Refusal(`this key is user ${clean(viewer.id, 40)}: add it to ${meSetting(ctx.env)}`);
   }
@@ -98,6 +95,14 @@ async function run(ctx: Ctx, args: string[]): Promise<void> {
   if (noLabels.length > 0) {
     const names = clean(noLabels.join(", "), 120);
     ctx.err(answer(`note: labels not found: ${names}; see devflow linear setup`));
+  }
+
+  if (workspace === undefined) {
+    ctx.err(
+      answer(
+        `note: devflow.config.json names no workspace, so nothing can be written; set linear.workspace to "${clean(urlKey, 40)}"`,
+      ),
+    );
   }
 
   const source = ctx.env.DEVFLOW_LINEAR_KEY ? "the environment" : "a file";

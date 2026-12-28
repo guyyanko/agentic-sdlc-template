@@ -127,8 +127,13 @@ describe("with Linear away", () => {
     expect(flush.err).toContain("1 waiting change for another workspace, left alone\n");
     expect(t.writes()).toEqual([]);
     expect(queue()).toHaveLength(1);
-    // It does not hold up the writes of this workspace.
-    expect((await t.run("comment", "ACME-13", "note.md")).out).toMatch(/^OK ACME-13 commented/);
+    // It does not hold up the writes of this workspace, once the key is the right one again.
+    t.world.workspace = { id: uid(0, 1), name: "Acme", urlKey: "acme" };
+    const [kept] = queue();
+    writeFileSync(t.stateFile("queue"), JSON.stringify([{ ...kept, workspace: uid(0, 2) }]));
+    const next = await t.run("comment", "ACME-13", "note.md");
+    expect(next.out).toMatch(/^OK ACME-13 commented/);
+    expect(next.err).toContain("1 waiting change for another workspace, left alone\n");
   });
 
   it("stops at a rate limit and keeps the rest for later", async () => {
@@ -148,7 +153,7 @@ describe("with Linear away", () => {
   it("sends nothing while the workspace cannot be read live", async () => {
     await warm();
     await t.away("comment", "ACME-14", "note.md");
-    t.fake.fail({ operation: "IdsViewer", kind: "http_500" });
+    t.fake.fail({ operation: "IdsOrganization", kind: "http_500" });
     expect((await t.run(...FLUSH)).err).toContain("1 waiting change not sent: Linear failed");
     expect(t.writes()).toEqual([]);
     expect(queue()).toHaveLength(1);
@@ -409,6 +414,16 @@ const entry = (change: Partial<Entry> = {}): Entry => ({
 });
 const fail = (kind: LinearError["kind"]) => new LinearError(kind, `made up: ${kind}`);
 const updated = { issueUpdate: { success: true, issue: { identifier: "ACME-14" } } };
+/** An issue on which nothing of the change is. */
+const looked = {
+  issue: {
+    identifier: "ACME-14",
+    description: null,
+    state: { id: "other" },
+    assignee: null,
+    labels: { nodes: [] },
+  },
+};
 
 describe("one delivery", () => {
   it.each(["auth", "rate_limited"] as const)(
@@ -429,14 +444,41 @@ describe("one delivery", () => {
     });
   });
 
-  it.each(["forbidden", "rejected"] as const)("gives up at once at %s", async (kind) => {
-    const client = scripted(fail(kind));
-    expect(await deliver(client, entry())).toMatchObject({ status: "refused" });
+  it("gives up at once at forbidden", async () => {
+    const client = scripted(fail("forbidden"));
+    expect(await deliver(client, entry())).toMatchObject({ status: "refused", rejected: false });
     expect(client.asked).toEqual(["WriteIssueUpdate"]);
   });
 
+  it("looks once at rejected and gives up when the change is not there", async () => {
+    const client = scripted(fail("rejected"), looked);
+    expect(await deliver(client, entry())).toMatchObject({
+      status: "refused",
+      rejected: true,
+      error: { message: "made up: rejected" },
+    });
+    expect(client.asked).toEqual(["WriteIssueUpdate", "WriteLookIssue"]);
+  });
+
+  it("keeps a write whose answer was lost when the look after a refused resend fails", async () => {
+    const client = scripted(fail("uncertain"), fail("rejected"), fail("uncertain"));
+    expect(await deliver(client, entry())).toMatchObject({ status: "keep", maybeWritten: true });
+    expect(client.asked).toEqual(["WriteIssueUpdate", "WriteIssueUpdate", "WriteLookIssue"]);
+  });
+
+  it.each(["rejected", "forbidden"] as const)(
+    "says it is not known, and does not keep it, when that look is answered with %s",
+    async (kind) => {
+      const client = scripted(fail("uncertain"), fail("rejected"), fail(kind));
+      expect(await deliver(client, entry())).toMatchObject({
+        status: "refused",
+        error: { message: expect.stringMatching(/^it is not known whether/) },
+      });
+    },
+  );
+
   it("treats an answer without success as a refusal", async () => {
-    const client = scripted({ issueUpdate: { success: false, issue: null } });
+    const client = scripted({ issueUpdate: { success: false, issue: null } }, looked);
     expect(await deliver(client, entry())).toMatchObject({
       status: "refused",
       error: { message: "Linear did not do it" },

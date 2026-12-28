@@ -3,6 +3,7 @@
 import type { Ctx, JsonStore } from "../core/context.ts";
 import { answer, clean, Failure, Refusal } from "../core/output.ts";
 import { LinearError } from "./client.ts";
+import { writableWorkspace } from "./workspace.ts";
 // write.ts and this file use each other, only inside functions.
 import { type Change, connect, deliver, recordText, usesRememberedIds } from "./write.ts";
 
@@ -57,13 +58,17 @@ export async function flushQueue(ctx: Ctx): Promise<void> {
 async function flushLocked(ctx: Ctx, note: (text: string) => void): Promise<void> {
   if (queued(ctx.state).length === 0) return;
   const { client, ids } = connect(ctx);
-  let workspace: string;
+  // Null when the key opens another workspace than the settings name: then nothing is its own.
+  let workspace: string | null;
   try {
-    // Always read live, so that another workspace's key is noticed before anything is sent.
-    await ids.viewer();
-    workspace = (await ids.workspace()).id;
+    // Read live, so that another workspace's key is noticed before anything is sent.
+    const opened = await ids.workspace();
+    const named = ctx.config.linear.workspace;
+    // With no name at all nothing can be sent, and the note says why.
+    if (named === undefined) writableWorkspace(opened.urlKey, named);
+    workspace = opened.urlKey === named ? opened.id : null;
   } catch (error) {
-    if (!(error instanceof LinearError)) throw error;
+    if (!(error instanceof LinearError) && !(error instanceof Refusal)) throw error;
     note(`${changes(queued(ctx.state).length)} not sent: ${error.message}`);
     return;
   }
@@ -80,6 +85,7 @@ async function flushLocked(ctx: Ctx, note: (text: string) => void): Promise<void
     const result = await deliver(client, entry);
     if (result.status === "done") {
       remove(ctx.state, entry);
+      if (result.rejected && usesRememberedIds(entry)) ids.forget();
       sent += 1;
       await recordText(ctx, entry, result.returned);
       const made = (result.returned as { identifier?: string } | null)?.identifier;
@@ -87,9 +93,7 @@ async function flushLocked(ctx: Ctx, note: (text: string) => void): Promise<void
     } else if (result.status === "refused") {
       reject(ctx, entry, result.error.message);
       remove(ctx.state, entry);
-      if (result.error instanceof LinearError && result.error.kind === "rejected") {
-        if (usesRememberedIds(entry)) ids.forget();
-      }
+      if (result.rejected && usesRememberedIds(entry)) ids.forget();
       note(`not sent, kept in "rejected": ${entry.what} (${entry.ref}): ${result.error.message}`);
     } else {
       setAttempted(ctx.state, entry, result.status === "keep" && result.maybeWritten);

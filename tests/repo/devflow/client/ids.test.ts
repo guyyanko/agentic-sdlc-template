@@ -69,7 +69,8 @@ describe("remembered names", () => {
     expect(await again.state("in progress")).toBe(uid(3, 3));
     expect((await again.labels(["web", "db"])).get("db")).toBe(uid(4, 11));
     expect(await again.projectStatus("started")).toBe(uid(5, 3));
-    expect(asked()).toEqual([]);
+    // Only the workspace is asked for again: it is never answered from the cache.
+    expect(asked()).toEqual(["IdsOrganization"]);
   });
 
   it("are kept in the file ids under the team key, without the key", async () => {
@@ -125,7 +126,7 @@ describe("another workspace", () => {
     await ids.viewer();
     asked();
     expect((await ids.labels(["web"])).get("web")).toBe(uid(4, 91));
-    expect(await ids.workspace()).toEqual({ id: uid(0, 2), urlKey: "acme" });
+    expect(ids.rememberedWorkspace()).toEqual({ id: uid(0, 2), urlKey: "acme" });
     expect(asked()).toEqual(["IdsLabels"]);
   });
 
@@ -146,6 +147,41 @@ describe("another workspace", () => {
     asked();
     await warm(ids);
     expect(asked()).toEqual([]);
+  });
+});
+
+describe("the workspace", () => {
+  const named = async (name: string) => {
+    const s = await setup();
+    const client = createClient({ key: KEY, url: s.fake.url, timeoutMs: 5000, maxWaitSec: 0 });
+    return { ...s, ids: createIds(client, s.store, "ACME", name) };
+  };
+
+  it("is asked once for one object", async () => {
+    const { ids, asked } = await setup();
+    await ids.workspace();
+    await ids.workspace();
+    expect(asked()).toEqual(["IdsOrganization"]);
+  });
+
+  it("keeps its failure for the whole object", async () => {
+    const { ids, asked, fake } = await setup();
+    fake.fail({ kind: "http_500" });
+    await expect(ids.workspace()).rejects.toMatchObject({ kind: "uncertain" });
+    await expect(ids.workspace()).rejects.toMatchObject({ kind: "uncertain" });
+    expect(asked()).toEqual(["IdsOrganization"]);
+  });
+
+  it("is remembered when it has the name of the settings, and not when it has another", async () => {
+    const right = await named("acme");
+    await right.ids.workspace();
+    expect(right.ids.rememberedWorkspace()).toEqual({ id: uid(0, 1), urlKey: "acme" });
+    const wrong = await named("elsewhere");
+    expect(await wrong.ids.workspace()).toEqual({ id: uid(0, 1), urlKey: "acme" });
+    await wrong.ids.team();
+    await wrong.ids.state("Todo");
+    expect(wrong.ids.rememberedWorkspace()).toBeNull();
+    expect([...wrong.store.texts.keys()]).toEqual([]);
   });
 });
 

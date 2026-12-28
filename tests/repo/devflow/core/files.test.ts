@@ -355,4 +355,24 @@ describe("writeText", () => {
     expect(refused(() => writeText(ctx, "a", "t"))).toContain("leads outside");
     expect(readdirSync(away)).toEqual([]);
   });
+
+  it.each([".claude/commands", "scripts"])(
+    "refuses when folders.out has become a link into %s after the settings were read",
+    (target) => {
+      const root = project();
+      const ctx = at(root);
+      void ctx.config;
+      mkdirSync(join(root, target), { recursive: true });
+      mkdirSync(join(root, ".build"));
+      symlinkSync(join(root, target), join(root, ".build/devflow"));
+      expect(refused(() => writeText(ctx, "a", "t"))).toContain("must not lie in");
+      expect(readdirSync(join(root, target))).toEqual([]);
+    },
+  );
+
+  it("writes in a project that itself lies below .claude/worktrees", () => {
+    const root = join(temp(), ".claude/worktrees/agent");
+    put(join(root, "devflow.config.json"), JSON.stringify(minimal()));
+    expect(readFileSync(writeText(at(root), "a", "t"), "utf8")).toBe("t");
+  });
 });

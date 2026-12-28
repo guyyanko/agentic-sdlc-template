@@ -17,6 +17,7 @@ import {
   QUEUED,
   readIssue,
   sendWrite,
+  writeWorkspace,
 } from "../write.ts";
 import { checkName } from "./project.ts";
 
@@ -79,6 +80,7 @@ async function put(ctx: Ctx, where: string, title: string, file: string): Promis
   checkName(ctx, "title", title);
   const { text: content, file: source } = readInputFile(ctx, file);
   const { client, ids } = connect(ctx);
+  await writeWorkspace(ctx, ids);
   const { parent, document } = await beforeWrite(async () => {
     const parent = await parentOf(client, ids, where);
     return { parent, document: await theDocument(client, parent, where, title) };

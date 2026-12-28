@@ -13,8 +13,16 @@ import {
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { CONFIG_FILE, isInside, realTarget } from "./config.ts";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import {
+  CONFIG_FILE,
+  fold,
+  isInside,
+  isProtected,
+  PROTECTED_LIST,
+  realTarget,
+  unfitFolder,
+} from "./config.ts";
 import type { Ctx } from "./context.ts";
 import { keyFiles, knownKeys } from "./key.ts";
 import { hasKeyShape, Refusal, redact } from "./output.ts";
@@ -64,15 +72,6 @@ const existing = (paths: (string | null)[]) =>
   });
 
 const temporaryFolders = () => existing([tmpdir(), "/tmp"]);
-
-/**
- * A name as a disk that does not tell capitals apart may see it. Also folds look-alike spellings
- * of the same letters (long s, ligatures), which such a disk opens as the plain name.
- */
-const fold = (name: string) => name.normalize("NFKC").toUpperCase().toLowerCase();
-
-/** Path segments below `base`, folded. */
-const segments = (base: string, path: string) => fold(relative(base, path)).split(sep);
 
 function isKeyFile(ctx: Ctx, stat: Stats): boolean {
   return keyFiles(ctx.env, ctx.cwd).some((path) => isSameFile(path, stat));
@@ -154,8 +153,6 @@ export function readInputFile(ctx: Ctx, path: string): { text: string; file: str
 const withoutKeys = (ctx: Ctx, text: string) =>
   knownKeys(ctx.env, ctx.cwd).reduce((t, key) => redact(t, key), redact(text, null));
 
-const PROTECTED = new Set([".git", ".claude", ".githooks", ".github"]);
-
 /**
  * Write text a caller asked for to a new file of the name the caller gave. Returns the file's
  * real path.
@@ -172,14 +169,8 @@ export function writeOutput(ctx: Ctx, path: string, text: string): string {
     .filter((b) => isInside(b, target) && b !== target)
     .sort((a, b) => b.length - a.length)[0];
   if (base === undefined) throw refuse("outside the project and the temporary folders");
-  const parts = segments(base, target);
-  const name = parts.at(-1) as string;
-  if (
-    parts.some((p) => PROTECTED.has(p)) ||
-    parts.some((p, i) => p === "scripts" && parts[i + 1] === "devflow") ||
-    name === CONFIG_FILE ||
-    name.startsWith(".env")
-  ) {
+  const name = fold(basename(target));
+  if (isProtected(base, target) || name === CONFIG_FILE || name.startsWith(".env")) {
     throw refuse("devflow never writes there");
   }
   let stat: Stats | null = null;
@@ -210,6 +201,10 @@ export function writeText(ctx: Ctx, slug: string, text: string): string {
   const folder = realTarget(join(root, ctx.config.folders.out));
   if (folder === null || !isInside(root, folder)) {
     throw new Refusal("folders.out leads outside the project");
+  }
+  // Again now: a link may have been made since the settings were read.
+  if (unfitFolder(root, join(root, ctx.config.folders.out))) {
+    throw new Refusal(`folders.out must not lie in ${PROTECTED_LIST}`);
   }
   const made = mkdirSync(folder, { recursive: true }) !== undefined;
   if (made) replaceFile(join(folder, ".gitignore"), "*\n", 0o600);

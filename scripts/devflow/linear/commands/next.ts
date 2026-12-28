@@ -3,15 +3,7 @@ import type { Command, Ctx } from "../../core/context.ts";
 import { answer, Refusal, UsageError } from "../../core/output.ts";
 import { allPages, type LinearClient } from "../client.ts";
 import * as gql from "../gql/read.ts";
-import {
-  clientFor,
-  noTeam,
-  printList,
-  readBlockers,
-  readIssues,
-  readQuestions,
-  unfinished,
-} from "../read.ts";
+import { noTeam, printList, readBlockers, readIssues, readQuestions, unfinished } from "../read.ts";
 import {
   choose,
   currentProject,
@@ -20,6 +12,8 @@ import {
   pickable,
   startedInOrder,
 } from "../roadmap.ts";
+import { sameWorkspace } from "../workspace.ts";
+import { connect } from "../write.ts";
 
 type Page<N> = { nodes: N[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
 
@@ -58,7 +52,9 @@ async function run(ctx: Ctx, args: string[]): Promise<void> {
     openStates: [states.backlog, states.todo],
     wanted: [labels.types.workPackage, labels.types.request],
   };
-  const client = clientFor(ctx);
+  const { client, ids } = connect(ctx);
+  const { workspace } = ctx.config.linear;
+  if (workspace !== undefined) sameWorkspace((await ids.workspace()).urlKey, workspace);
 
   const ordered = startedInOrder(await startedProjects(ctx, client), projects.ignore);
   const { issues } =

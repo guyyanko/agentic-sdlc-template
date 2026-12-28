@@ -9,7 +9,9 @@ export type JsonStore = {
 };
 
 export type Ids = {
+  /** The workspace the key opens: asked once, live. A failure holds as long as an answer. */
   workspace(): Promise<{ id: string; urlKey: string }>;
+  rememberedWorkspace(): { id: string; urlKey: string } | null;
   viewer(): Promise<{ id: string; displayName: string }>;
   team(): Promise<string>;
   state(name: string): Promise<string>;
@@ -103,9 +105,21 @@ function byLabel(name: string, all: Label[], teamKey: string): Found {
 
 const refused = (message: string) => new LinearError("rejected", message);
 
-export function createIds(client: LinearClient, store: JsonStore, teamKey: string): Ids {
+/**
+ * `named` is the workspace of the settings. What a key of another workspace reads is used and
+ * never remembered, so it cannot replace what is known of the right one.
+ */
+export function createIds(
+  client: LinearClient,
+  store: JsonStore,
+  teamKey: string,
+  named?: string,
+): Ids {
+  let foreign = false;
+  let opened: Promise<Workspace> | undefined;
   const load = (): Entry => ({ ...(store.read<File>("ids")?.[teamKey] ?? {}) });
   const save = (change: Partial<Entry>): void => {
+    if (foreign) return;
     const file = { ...(store.read<File>("ids") ?? {}) };
     file[teamKey] = { ...file[teamKey], ...change };
     store.write("ids", file);
@@ -120,6 +134,10 @@ export function createIds(client: LinearClient, store: JsonStore, teamKey: strin
   async function live<T>(doc: string, vars?: object): Promise<T & Answer> {
     const answer = await client.query<T & Answer>(doc, vars);
     const { id, urlKey } = answer.organization;
+    if (named !== undefined && urlKey !== named) {
+      foreign = true;
+      return answer;
+    }
     const known = load().workspace;
     if (known !== undefined && known.id !== id) forget();
     if (known?.id !== id || known.urlKey !== urlKey) save({ workspace: { id, urlKey } });
@@ -171,9 +189,12 @@ export function createIds(client: LinearClient, store: JsonStore, teamKey: strin
   return {
     forget,
 
-    async workspace() {
-      return load().workspace ?? (await live(gql.ORGANIZATION)).organization;
+    workspace() {
+      opened ??= live<object>(gql.ORGANIZATION).then((a) => a.organization);
+      return opened;
     },
+
+    rememberedWorkspace: () => load().workspace ?? null,
 
     async viewer() {
       return (await live<{ viewer: { id: string; displayName: string } }>(gql.VIEWER)).viewer;

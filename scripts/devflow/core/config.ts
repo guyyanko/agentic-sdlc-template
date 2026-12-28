@@ -1,6 +1,6 @@
 // The project settings file, devflow.config.json: found from any sub-folder and checked in one go.
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Refusal } from "./output.ts";
 
 export const CONFIG_FILE = "devflow.config.json";
@@ -76,6 +76,55 @@ export function realTarget(path: string): string | null {
     return null;
   }
 }
+
+/**
+ * A name as a disk that does not tell capitals apart may see it. Also folds look-alike spellings
+ * of the same letters (long s, ligatures), which such a disk opens as the plain name.
+ */
+export const fold = (name: string) => name.normalize("NFKC").toUpperCase().toLowerCase();
+
+/** The folders that git, Claude or devflow itself read, as one may stand at the top of a project. */
+const PROTECTED = [".git", ".claude", ".githooks", ".github", "scripts/devflow"];
+export const PROTECTED_LIST = ".git, .claude, .githooks, .github or scripts/devflow";
+
+/** Whether the names of `path` below `base` pass through a protected folder. */
+function namesProtected(base: string, path: string): boolean {
+  if (!isInside(base, path)) return false;
+  const names = `/${fold(relative(base, path)).split(sep).join("/")}/`;
+  return PROTECTED.some((folder) => names.includes(`/${folder}/`));
+}
+
+/** Where a folder leads, also when it is a link to something that is not there yet. */
+function leadsTo(path: string): string | null {
+  const real = realTarget(path);
+  if (real !== null) return real;
+  try {
+    return realTarget(resolve(dirname(path), readlinkSync(path)));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether `path` is, or lies in, a folder devflow never writes to. Judged by its names below
+ * `root`, as written and after following links, and by where the protected folders at the top of
+ * `root` really lead.
+ */
+export function isProtected(root: string, path: string): boolean {
+  const written = resolve(root, path);
+  if (namesProtected(root, written)) return true;
+  const real = realTarget(written);
+  if (real === null) return false;
+  if (namesProtected(realTarget(root) ?? root, real)) return true;
+  return PROTECTED.some((folder) => {
+    const lead = leadsTo(join(root, folder));
+    return lead !== null && isInside(fold(lead), fold(real));
+  });
+}
+
+/** The same for a folder to write into: one that would hold `scripts/devflow` is refused too. */
+export const unfitFolder = (root: string, folder: string) =>
+  isProtected(root, folder) || isProtected(root, join(folder, "devflow"));
 
 /** The folder at or above `cwd` that holds the settings file. */
 export function findRoot(cwd: string): string {
@@ -224,6 +273,8 @@ export function parseConfig(value: unknown, root: string): Config {
       const real = realTarget(join(realRoot, out));
       if (real === null || real === realRoot || !isInside(realRoot, real)) {
         problems.push("folders.out: must stay inside the project, below its root");
+      } else if (unfitFolder(realRoot, join(realRoot, out))) {
+        problems.push(`folders.out: must not lie in ${PROTECTED_LIST}`);
       }
     }
   }

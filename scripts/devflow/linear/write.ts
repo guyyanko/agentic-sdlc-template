@@ -8,6 +8,7 @@ import * as work from "./gql/work.ts";
 import * as gql from "./gql/write.ts";
 import { createIds, type Ids } from "./ids.ts";
 import { append, type Entry, QUEUE_LOCK, queued, remove, setAttempted } from "./queue.ts";
+import { writableWorkspace } from "./workspace.ts";
 
 export type WriteOp =
   | "issueCreate"
@@ -51,21 +52,38 @@ export type LiveIssue = {
 };
 
 type Delivery =
-  | { status: "done"; returned: unknown }
+  /** `rejected`: Linear refused a call on the way, so remembered ids may be wrong. */
+  | { status: "done"; returned: unknown; rejected: boolean }
   /** Not sent for now; it stays in the queue. */
-  | { status: "keep"; maybeWritten: boolean; error: LinearError }
+  | { status: "keep"; maybeWritten: boolean; error: LinearError; rejected?: never }
   /** Nothing was written and nothing more can be sent now. */
-  | { status: "stop"; error: LinearError }
-  | { status: "refused"; error: Error };
+  | { status: "stop"; error: LinearError; rejected?: never }
+  | { status: "refused"; error: Error; rejected: boolean };
 
 type Operation = {
   /** What Linear holds already, when nothing needs to be sent. */
   check(client: LinearClient, w: Write, maybeWritten: boolean): Promise<object | null>;
   /** The record of a create, looked up by what it was made with. */
   find?(client: LinearClient, w: Write): Promise<object | null>;
+  /**
+   * After a refused update: the record when all it was to change is there, null when it is not.
+   * Throws `NotKnown` when the record shows neither.
+   */
+  confirm?(client: LinearClient, w: Write): Promise<object | null>;
   /** Reads what is needed first, then gives the one call that writes. */
   prepare(client: LinearClient, w: Write): Promise<() => Promise<object>>;
 };
+
+/** Neither that the change is there nor that it is not can be told. */
+export class NotKnown extends Failure {
+  constructor(w: Pick<Write, "op" | "ref">) {
+    super(
+      w.op === "documentUpdate"
+        ? `it is not known whether ${w.ref} was stored; run "doc get" into a new file and look`
+        : `it is not known whether the change to ${w.ref} arrived; look with devflow linear show ${w.ref}`,
+    );
+  }
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const IDENTIFIER = /^[A-Za-z][A-Za-z0-9]{0,9}-[0-9]{1,9}$/;
@@ -81,7 +99,8 @@ export const isUuid = (text: string) => UUID.test(text);
 
 export function connect(ctx: Ctx): { client: LinearClient; ids: Ids } {
   const client = createClient(ctx.clientOptions());
-  return { client, ids: createIds(client, ctx.state, ctx.config.linear.team) };
+  const { team, workspace } = ctx.config.linear;
+  return { client, ids: createIds(client, ctx.state, team, workspace) };
 }
 
 /** For the reads before a write: a Linear that is away means that nothing was stored. */
@@ -97,6 +116,33 @@ export async function beforeWrite<T>(read: () => Promise<T>): Promise<T> {
     }
     throw error;
   }
+}
+
+/** Before what is never queued: the workspace of the key, live, compared with the settings. */
+export async function liveWorkspace(ctx: Ctx, ids: Ids): Promise<string> {
+  const { id, urlKey } = await beforeWrite(() => ids.workspace());
+  writableWorkspace(urlKey, ctx.config.linear.workspace);
+  return id;
+}
+
+/**
+ * Before a write that may wait. When Linear does not answer, the remembered workspace is compared
+ * instead, and `away` says that nothing may be sent.
+ */
+export async function writeWorkspace(ctx: Ctx, ids: Ids): Promise<{ id: string; away: boolean }> {
+  const found = await beforeWrite(async () => {
+    try {
+      return { ...(await ids.workspace()), away: false };
+    } catch (error) {
+      const away =
+        error instanceof LinearError && ["unreachable", "uncertain"].includes(error.kind);
+      const known = away ? ids.rememberedWorkspace() : null;
+      if (known === null) throw error;
+      return { ...known, away: true };
+    }
+  });
+  writableWorkspace(found.urlKey, ctx.config.linear.workspace);
+  return { id: found.id, away: found.away };
 }
 
 export async function readIssue(client: LinearClient, ref: string): Promise<LiveIssue> {
@@ -295,6 +341,12 @@ const documentUpdate: Operation = {
       'the document changed in Linear since this file was fetched; run "doc get" into a new file and redo your change there',
     );
   },
+  async confirm(client, w) {
+    const { document } = await client.query<{ document: Doc }>(work.READ_DOCUMENT, { id: w.id });
+    if ((document.content ?? "").trim() === String(w.input.content).trim()) return document;
+    if (textHash(document.content) === w.base?.hash) return null;
+    throw new NotKnown(w);
+  },
   async prepare(client, w) {
     const vars = { id: w.id, input: w.input };
     return () => mutate(client, work.DOCUMENT_UPDATE, vars, "documentUpdate", "document");
@@ -312,16 +364,19 @@ const projectCreate = create(
       : null,
 );
 
+/** The project, when it is completed: the one change `projectUpdate` makes. */
+async function completed(client: LinearClient, w: Write): Promise<object | null> {
+  const { project } = await client.query<{ project: { status: { type: string } } }>(
+    work.PROJECT_STATUS_OF,
+    { id: w.id },
+  );
+  return project.status.type === "completed" ? project : null;
+}
+
 const projectUpdate: Operation = {
   // Sent before and the project is completed now: it arrived.
-  async check(client, w, maybeWritten) {
-    if (!maybeWritten) return null;
-    const { project } = await client.query<{ project: { status: { type: string } } }>(
-      work.PROJECT_STATUS_OF,
-      { id: w.id },
-    );
-    return project.status.type === "completed" ? project : null;
-  },
+  check: async (client, w, maybeWritten) => (maybeWritten ? completed(client, w) : null),
+  confirm: completed,
   async prepare(client, w) {
     const vars = { id: w.id, input: w.input };
     return () => mutate(client, work.PROJECT_UPDATE, vars, "projectUpdate", "project");
@@ -355,6 +410,51 @@ const milestoneCreate: Operation = {
   },
 };
 
+type Looked = {
+  identifier: string;
+  description: string | null;
+  state: { id: string };
+  assignee: { id: string } | null;
+  labels: { nodes: { id: string }[] };
+};
+
+/** Whether all that an issue update was to change is there. */
+async function confirmIssue(client: LinearClient, w: Write): Promise<object | null> {
+  const { issue } = await client.query<{ issue: Looked }>(gql.LOOK_ISSUE, { id: w.id });
+  const { stateId, addedLabelIds, removedLabelIds, assigneeId, description } = w.input;
+  if (
+    description !== undefined &&
+    (issue.description ?? "").trim() !== String(description).trim()
+  ) {
+    if (textHash(issue.description) === w.base?.hash) return null;
+    throw new NotKnown(w);
+  }
+  const has = new Set(issue.labels.nodes.map((l) => l.id));
+  const there =
+    (stateId === undefined || issue.state.id === stateId) &&
+    ((addedLabelIds ?? []) as string[]).every((id) => has.has(id)) &&
+    !((removedLabelIds ?? []) as string[]).some((id) => has.has(id)) &&
+    (assigneeId === undefined || (issue.assignee?.id ?? null) === assigneeId);
+  return there ? issue : null;
+}
+
+/** The look after a refused update. When it cannot be made, nothing is known. */
+async function confirmed(
+  operation: Operation,
+  client: LinearClient,
+  w: Write,
+  maybeWritten: boolean,
+): Promise<object | null> {
+  try {
+    return (await operation.confirm?.(client, w)) ?? null;
+  } catch (error) {
+    if (!(error instanceof LinearError)) throw error;
+    // Sent before and Linear is away: the write waits, as a create does.
+    if (maybeWritten && error.kind !== "rejected" && error.kind !== "forbidden") throw error;
+    throw new NotKnown(w);
+  }
+}
+
 const OPERATIONS: Record<WriteOp, Operation> = {
   documentCreate,
   documentUpdate,
@@ -380,6 +480,7 @@ const OPERATIONS: Record<WriteOp, Operation> = {
     },
   },
   issueUpdate: {
+    confirm: confirmIssue,
     async check(client, w, maybeWritten) {
       if (w.base === undefined) return null;
       const remote = await readIssue(client, w.id as string);
@@ -447,7 +548,8 @@ export function usesRememberedIds(w: { op?: WriteOp; input: Record<string, unkno
 /** Send one write and see to it that it is there once. Never throws. */
 export async function deliver(client: LinearClient, w: Entry): Promise<Delivery> {
   let maybeWritten = w.attempted;
-  const done = (returned: object): Delivery => ({ status: "done", returned });
+  let rejected = false;
+  const done = (returned: object): Delivery => ({ status: "done", returned, rejected });
   try {
     noAssignee(w);
     const operation = OPERATIONS[w.op];
@@ -465,6 +567,11 @@ export async function deliver(client: LinearClient, w: Entry): Promise<Delivery>
           if (sends++ === 0) continue;
         }
         // Linear may answer in part, or refuse an id it has seen: the record may be there.
+        rejected ||= error.kind === "rejected";
+        if (error.kind === "rejected" && operation.confirm) {
+          const there = await confirmed(operation, client, w, maybeWritten);
+          if (there) return done(there);
+        }
         if (error.kind === "rejected" && operation.find) {
           const found = await operation.find(client, w).catch((failed: unknown) => {
             // Nothing was sent before and the look-up fails too: the refusal stands.
@@ -478,7 +585,8 @@ export async function deliver(client: LinearClient, w: Entry): Promise<Delivery>
     }
   } catch (error) {
     if (!(error instanceof LinearError)) {
-      return { status: "refused", error: error instanceof Error ? error : new Error("unknown") };
+      const why = error instanceof Error ? error : new Error("unknown");
+      return { status: "refused", error: why, rejected };
     }
     if (error.kind === "unreachable" || error.kind === "uncertain") {
       return { status: "keep", maybeWritten, error };
@@ -486,7 +594,7 @@ export async function deliver(client: LinearClient, w: Entry): Promise<Delivery>
     if (error.kind === "rate_limited" || error.kind === "auth") {
       return maybeWritten ? { status: "keep", maybeWritten, error } : { status: "stop", error };
     }
-    return { status: "refused", error };
+    return { status: "refused", error, rejected: rejected || error.kind === "rejected" };
   }
 }
 
@@ -528,26 +636,23 @@ export async function sendWrite(
   w: Change,
 ): Promise<Sent> {
   noAssignee(w);
-  const workspace = (await beforeWrite(() => ids.workspace())).id;
+  const { id: workspace, away } = await writeWorkspace(ctx, ids);
   return ctx.state.lock(QUEUE_LOCK, async (): Promise<Sent> => {
     const waiting = queued(ctx.state).some((e) => e.workspace === workspace);
-    // Stored before it is sent, so a process that stops loses nothing.
-    const entry: Entry = { ...w, entry: ctx.newId(), workspace, attempted: !waiting };
+    // Stored before it is sent, so a process that stops loses nothing. Nothing leaves before the
+    // workspace is known.
+    const send = !waiting && !away;
+    const entry: Entry = { ...w, entry: ctx.newId(), workspace, attempted: send };
     append(ctx.state, entry);
-    if (waiting) return { status: "queued" };
+    if (!send) return { status: "queued" };
     const result = await deliver(client, { ...entry, attempted: false });
     if (result.status === "keep") {
       setAttempted(ctx.state, entry, result.maybeWritten);
       return { status: "queued" };
     }
     remove(ctx.state, entry);
-    if (result.status !== "done") {
-      const { error } = result;
-      if (error instanceof LinearError && error.kind === "rejected" && usesRememberedIds(w)) {
-        ids.forget();
-      }
-      throw error;
-    }
+    if (result.rejected && usesRememberedIds(w)) ids.forget();
+    if (result.status !== "done") throw result.error;
     await recordText(ctx, w, result.returned);
     const made = (result.returned as { identifier?: string }).identifier;
     return { status: "done", ref: made ?? w.ref, returned: result.returned };
@@ -562,14 +667,14 @@ export async function updateNow(
   ctx: Ctx,
   client: LinearClient,
   ids: Ids,
-  build: () => Promise<Pick<Change, "input" | "base" | "appended"> & { id: string }>,
+  build: () => Promise<Pick<Change, "ref" | "input" | "base" | "appended"> & { id: string }>,
 ): Promise<{ identifier: string }> {
   return ctx.state.lock(QUEUE_LOCK, async () => {
-    const workspace = (await beforeWrite(() => ids.workspace())).id;
+    const workspace = await liveWorkspace(ctx, ids);
     if (queued(ctx.state).some((e) => e.workspace === workspace)) {
       throw new Failure("older changes are still waiting to be sent; nothing was changed");
     }
-    const { id, input, base, appended } = await beforeWrite(build);
+    const { ref, id, input, base, appended } = await beforeWrite(build);
     try {
       const issue = (await mutate(
         client,
@@ -582,7 +687,15 @@ export async function updateNow(
       return issue;
     } catch (error) {
       if (!(error instanceof LinearError)) throw error;
-      if (error.kind === "rejected" && usesRememberedIds({ input })) ids.forget();
+      if (error.kind === "rejected") {
+        if (usesRememberedIds({ input })) ids.forget();
+        const w: Write = { op: "issueUpdate", ref, what: "change", id, input, base };
+        const there = await confirmed(OPERATIONS.issueUpdate, client, w, false);
+        if (there) {
+          await recordText(ctx, { base, appended }, there);
+          return there as { identifier: string };
+        }
+      }
       if (error.kind === "unreachable") {
         throw new Failure(`nothing was queued or changed: ${error.message}`);
       }

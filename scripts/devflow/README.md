@@ -26,6 +26,10 @@ that keeps it needs `allowImportingTsExtensions`.
 `devflow.config.json` names the team, the workspace, the states, the labels (`Name` or
 `Group/Name`), the projects to ignore and some limits. It never holds a key or an address.
 
+`linear.workspace` is the word after `linear.app/` in Linear's address. Every change is refused
+without it, or with a key of another workspace. `folders.out` cannot lie in `.git`, `.claude`,
+`.githooks`, `.github` or `scripts/devflow`.
+
 ## Your key, and "me"
 
 Make a personal API key in Linear's settings yourself. Save it as one line in
@@ -88,7 +92,8 @@ When Linear cannot be reached, a change may answer `OK ... queued`. It is kept o
 and sent by the next command that reaches Linear. Do not repeat it. `claim`, `assignee=`, `setup`
 and `project complete` are never queued. A queued change that Linear or a rule refuses later is
 moved to `rejected.json` in the state folder, `~/.local/state/devflow/<name>`, with a line saying
-why. Read it, then make the change again by hand or let it go.
+why. Read it, then make the change again by hand or let it go. A change that waits for another
+workspace than the key opens is left alone.
 
 ## Limits
 

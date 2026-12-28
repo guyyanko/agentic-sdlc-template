@@ -48,6 +48,17 @@ export const TOP_ORDER = `query WriteTopOrder($teamId: ID!) {
   }
 }`;
 
+/** What an update may have changed, to see whether it did. */
+export const LOOK_ISSUE = `query WriteLookIssue($id: String!) {
+  issue(id: $id) {
+    identifier
+    description
+    state { id }
+    assignee { id }
+    labels(first: 250) { nodes { id } }
+  }
+}`;
+
 export const READ_ISSUE = `query WriteReadIssue($id: String!) {
   issue(id: $id) { id identifier description assignee { id displayName } }
 }`;

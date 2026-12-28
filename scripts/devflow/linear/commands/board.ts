@@ -1,15 +1,9 @@
 // `devflow linear board`: one line per unfinished issue, live.
 import type { Command, Ctx } from "../../core/context.ts";
 import { Refusal, UsageError } from "../../core/output.ts";
-import {
-  boardLine,
-  boardOrder,
-  clientFor,
-  labelIds,
-  printList,
-  readIssues,
-  unfinished,
-} from "../read.ts";
+import { boardLine, boardOrder, labelIds, printList, readIssues, unfinished } from "../read.ts";
+import { sameWorkspace } from "../workspace.ts";
+import { connect } from "../write.ts";
 
 const NOTHING = {
   all: "no unfinished issues",
@@ -28,7 +22,9 @@ async function run(ctx: Ctx, args: string[]): Promise<void> {
   if (view === "mine" && me.length === 0) {
     throw new Refusal('"me" is empty, so no issue is yours yet; run devflow check');
   }
-  const client = clientFor(ctx);
+  const { client, ids } = connect(ctx);
+  const { workspace } = ctx.config.linear;
+  if (workspace !== undefined) sameWorkspace((await ids.workspace()).urlKey, workspace);
   let filter: object = unfinished;
   if (view === "mine") filter = { ...unfinished, assignee: { id: { in: me } } };
   if (view === "inflight") filter = { state: { type: { eq: "started" } } };

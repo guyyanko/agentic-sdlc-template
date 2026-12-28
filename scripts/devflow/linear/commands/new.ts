@@ -2,7 +2,7 @@ import type { Command, Ctx } from "../../core/context.ts";
 import { readInput } from "../../core/files.ts";
 import { knownKeys } from "../../core/key.ts";
 import { clean, Failure, hasKeyShape, ok, Refusal, UsageError } from "../../core/output.ts";
-import { beforeWrite, connect, issueRef, QUEUED, sendWrite } from "../write.ts";
+import { beforeWrite, connect, issueRef, QUEUED, sendWrite, writeWorkspace } from "../write.ts";
 
 const PRIORITIES: Record<string, number> = { urgent: 1, high: 2, medium: 3, low: 4, none: 0 };
 const ONCE = [
@@ -109,6 +109,7 @@ export const command: Command = {
     const description = file === undefined ? undefined : readInput(ctx, file);
 
     const { client, ids } = connect(ctx);
+    await writeWorkspace(ctx, ids);
     const input = await beforeWrite(async () => {
       const teamId = await ids.team();
       const stateId = await ids.state(states.backlog);

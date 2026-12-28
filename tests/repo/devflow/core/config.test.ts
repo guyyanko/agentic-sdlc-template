@@ -177,4 +177,64 @@ describe("devflow.config.json", () => {
     symlinkSync(join(root, "real"), join(root, "alias"));
     expect(parseConfig(out("alias/out"), root).folders.out).toBe("alias/out");
   });
+
+  const PROTECTED =
+    "folders.out: must not lie in .git, .claude, .githooks, .github or scripts/devflow";
+
+  it.each([
+    ".git",
+    ".git/hooks",
+    ".claude/commands",
+    ".githooks",
+    ".github/x",
+    "packages/a/.claude",
+    "scripts",
+    "scripts/devflow",
+    "scripts/devflow/out",
+    "packages/a/scripts",
+    ".CLAUDE/x",
+    "Scripts/DevFlow",
+    "packages/a/.CLAUDE",
+    "sub/Scripts/DevFlow/out",
+  ])('refuses folders.out "%s"', (path) => {
+    expect(problems(out(path))).toEqual([PROTECTED]);
+  });
+
+  it.each([".build/devflow", "scripts/notes", "claude/out", "github"])(
+    'accepts folders.out "%s"',
+    (path) => {
+      expect(parseConfig(out(path), temp()).folders.out).toBe(path);
+    },
+  );
+
+  it("refuses a folders.out that is a link into .claude", () => {
+    const root = temp();
+    mkdirSync(join(root, ".claude/commands"), { recursive: true });
+    symlinkSync(join(root, ".claude/commands"), join(root, "notes"));
+    expect(problems(out("notes"), root)).toEqual([PROTECTED]);
+  });
+
+  it("refuses a folders.out that is a link into a protected folder further down", () => {
+    const root = temp();
+    mkdirSync(join(root, "packages/a/.claude"), { recursive: true });
+    symlinkSync(join(root, "packages/a/.claude"), join(root, "notes"));
+    expect(problems(out("notes"), root)).toEqual([PROTECTED]);
+  });
+
+  it.each([
+    ["there", true],
+    ["not there yet", false],
+  ])("refuses the folder that .claude is a link to, when it is %s", (_, made) => {
+    const root = temp();
+    if (made) mkdirSync(join(root, "agents"));
+    symlinkSync("agents", join(root, ".claude"));
+    expect(problems(out("agents/x"), root)).toEqual([PROTECTED]);
+    expect(problems(out("Agents"), root)).toEqual([PROTECTED]);
+  });
+
+  it("counts only the part below the root, so a project in .claude/worktrees works", () => {
+    const root = join(temp(), ".claude/worktrees/a");
+    mkdirSync(root, { recursive: true });
+    expect(parseConfig(minimal(), root).folders.out).toBe(".build/devflow");
+  });
 });

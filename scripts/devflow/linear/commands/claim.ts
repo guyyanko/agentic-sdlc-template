@@ -8,7 +8,7 @@ import type { Ids } from "../ids.ts";
 import { QUEUE_LOCK, queued } from "../queue.ts";
 import { readBlockers } from "../read.ts";
 import { FINISHED_TYPES, type Label, labelIs } from "../roadmap.ts";
-import { beforeWrite, connect, issueRef } from "../write.ts";
+import { beforeWrite, connect, issueRef, liveWorkspace } from "../write.ts";
 
 type Who = { id: string; displayName: string } | null;
 type LabelNode = { id: string; name: string; parent: { name: string } | null };
@@ -215,7 +215,7 @@ export const command: Command = {
   async run(ctx, args) {
     const asked = parse(ctx, args);
     const { client, ids } = connect(ctx);
-    const workspace = (await beforeWrite(() => ids.workspace())).id;
+    const workspace = await liveWorkspace(ctx, ids);
     // The same lock as every write, so that a claim never overtakes a change that waits.
     const p = await ctx.state.lock(QUEUE_LOCK, async () => {
       if (queued(ctx.state).some((e) => e.workspace === workspace)) {
