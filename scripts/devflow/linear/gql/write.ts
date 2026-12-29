@@ -27,7 +27,8 @@ export const FIND_COMMENT = `query WriteFindComment($id: ID!) {
   }
 }`;
 
-export const BLOCKERS = `query WriteBlockers($id: String!, $after: String) {
+export const BLOCKERS = `query WriteBlockers($id: String!, $blocker: String!, $after: String) {
+  blocker: issue(id: $blocker) { id identifier trashed archivedAt }
   issue(id: $id) {
     id
     identifier

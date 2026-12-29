@@ -240,6 +240,17 @@ export function notArchived(issue: { identifier: string; archivedAt: string | nu
   }
 }
 
+/**
+ * One look at a blocker before other changes are made. Only a deleted or archived one stops them
+ * here: any other fault is left to the send of the blocker, which answers it.
+ */
+export async function lookAtBlocker(client: LinearClient, ref: string): Promise<void> {
+  const blocker = await readIssue(client, ref).catch(() => null);
+  if (blocker === null) return;
+  notDeleted(blocker);
+  notArchived(blocker);
+}
+
 async function mutate(
   client: LinearClient,
   doc: string,
@@ -265,17 +276,20 @@ async function findBlocker(client: LinearClient, w: Write): Promise<object | nul
   const blocker = String(w.input.issueId);
   type Blocked = Pick<LiveIssue, "id" | "identifier" | "trashed" | "archivedAt">;
   let blocked: Blocked | undefined;
+  let named: Blocked | undefined;
   const relations = await allPages<Blocker>(async (after) => {
-    const { issue } = await client.query<{
+    const found = await client.query<{
+      blocker: Blocked;
       issue: Blocked & {
         inverseRelations: {
           nodes: Blocker[];
           pageInfo: { hasNextPage: boolean; endCursor: string | null };
         };
       };
-    }>(gql.BLOCKERS, { id: w.input.relatedIssueId, after });
-    blocked = issue;
-    return issue.inverseRelations;
+    }>(gql.BLOCKERS, { id: w.input.relatedIssueId, blocker, after });
+    blocked = found.issue;
+    named = found.blocker;
+    return found.issue.inverseRelations;
   });
   if (blocked?.id === blocker || blocked?.identifier === blocker) {
     throw new Refusal("an issue cannot block itself");
@@ -285,6 +299,8 @@ async function findBlocker(client: LinearClient, w: Write): Promise<object | nul
   if (own) return { id: own.id, existing: false };
   notDeleted(blocked as Blocked);
   notArchived(blocked as Blocked);
+  notDeleted(named as Blocked);
+  notArchived(named as Blocked);
   const pair = relations.find(
     (r) => r.type === "blocks" && (r.issue.id === blocker || r.issue.identifier === blocker),
   );

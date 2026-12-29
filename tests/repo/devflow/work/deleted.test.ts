@@ -13,13 +13,13 @@ const DELETED_LINE = "deleted: yes, it is in Linear's trash";
 const NOTE = "note: ACME-14 is deleted in Linear\n";
 
 /** ACME-14 as the person's trial found a deleted issue: trashed and archived. */
-function trash() {
-  const issue = rigged().issue(14);
+function trash(number = 14) {
+  const issue = rigged().issue(number);
   Object.assign(issue, { trashed: true, archivedAt: ARCHIVED_AT });
   issue.description = "## Spec\nMade-up text.\n";
   return issue;
 }
-const archive = () => Object.assign(rigged().issue(14), { archivedAt: ARCHIVED_AT });
+const archive = (number = 14) => Object.assign(rigged().issue(number), { archivedAt: ARCHIVED_AT });
 
 /** The copy, as `find` leaves it, then Linear away. */
 async function fromCopy(change: (issue: Record<string, unknown>) => void = () => {}) {
@@ -289,5 +289,133 @@ describe("a blocker that Linear asks to send later", () => {
     const r = await t.run(...SET);
     expect(r.out).toMatch(/^FAILED Linear says there were too many requests/);
     expect(looksAndSends().filter((o) => o === CREATE)).toHaveLength(2);
+  });
+});
+
+/** Every change of `CHANGES`, with ACME-3 as its blocker. */
+const WITH_BLOCKER: [string, string[]][] = CHANGES.map(([name, args]) => [
+  name,
+  args.some((a) => a.startsWith("blocked-by=")) ? args : [...args, "blocked-by=ACME-3"],
+]);
+
+const GONE = [
+  ["deleted", () => void trash(3), "ACME-3 is deleted in Linear"],
+  ["archived", () => void archive(3), "ACME-3 is archived in Linear; restore it there first"],
+] as const;
+
+describe.each(GONE)("set blocked-by= with a blocker that is %s", (_name, gone, why) => {
+  it.each(WITH_BLOCKER)("is refused, and nothing is changed: %s", async (_, change) => {
+    const t = rigged();
+    const args = await prepared(change);
+    gone();
+    const before = asItWas();
+    const relations = t.world.relations.length;
+    const r = await t.run("set", "ACME-14", ...args);
+    expect(r).toMatchObject({ out: `REFUSED ${why}\n`, code: 1 });
+    expect(t.writes()).toEqual([]);
+    expect(queue(t)).toEqual([]);
+    expect(asItWas()).toEqual(before);
+    expect(t.world.relations).toHaveLength(relations);
+  });
+
+  it("is named by its identifier when it was given by its UUID", async () => {
+    gone();
+    const r = await rigged().run("set", "ACME-14", `blocked-by=${rigged().issue(3).id}`);
+    expect(r.out).toBe(`REFUSED ${why}\n`);
+  });
+
+  it("is refused for a pair that is there already", async () => {
+    gone();
+    const r = await rigged().run("set", "ACME-10", "blocked-by=ACME-3");
+    expect(r.out).toBe(`REFUSED ${why}\n`);
+  });
+
+  it("goes to the rejected list when it waited", async () => {
+    const t = rigged();
+    expect((await t.run("set", "ACME-16", "+web")).code).toBe(0);
+    expect((await t.away("set", "ACME-14", "blocked-by=ACME-3")).out).toMatch(/ queued: /);
+    gone();
+    await t.run("set", "ACME-16", "-web");
+    expect(queue(t)).toEqual([]);
+    expect(rejected(t)).toMatchObject([{ why }]);
+    expect(asked(t, "WriteRelationCreate")).toEqual([]);
+  });
+
+  it("is not sent again when that happened during a wait", async () => {
+    const t = rigged();
+    const relations = t.world.relations.length;
+    t.fake.before("WriteRelationCreate", gone);
+    t.fake.fail({ operation: "WriteRelationCreate", kind: "rate_limit", retryAfterSec: 0 });
+    const r = await t.run("set", "ACME-14", "blocked-by=ACME-3");
+    expect(r).toMatchObject({ out: `REFUSED ${why}\n`, code: 1 });
+    expect(asked(t, "WriteRelationCreate")).toHaveLength(1);
+    expect(t.world.relations).toHaveLength(relations);
+  });
+
+  it("is refused for new --blocked-by, after the issue is made", async () => {
+    const t = rigged();
+    gone();
+    const relations = t.world.relations.length;
+    const file = t.file("note.md", "A made-up note\n");
+    const r = await t.run(
+      ...["new", "Made-up thing", "--type", "task", "--body", file, "--blocked-by", "ACME-3"],
+    );
+    expect(r.out).toMatch(/^FAILED ACME-\d+ was created, but the blocker ACME-3 was not set: /);
+    expect(r.out).toContain(why);
+    expect(t.world.relations).toHaveLength(relations);
+  });
+
+  it("is still refused in the send when the look before the change fails", async () => {
+    const t = rigged();
+    gone();
+    t.fake.fail({ operation: "WriteReadIssue", kind: "http_500" });
+    const r = await t.run("set", "ACME-14", "+web", "blocked-by=ACME-3");
+    expect(r.out).toBe(`FAILED ACME-14 was changed, but the blocker ACME-3 was not set: ${why}\n`);
+  });
+});
+
+describe("set blocked-by= with a blocker that is there", () => {
+  it.each(WITH_BLOCKER)("is made (positive control): %s", async (_, change) => {
+    const t = rigged();
+    const args = await prepared(change);
+    const r = await t.run("set", "ACME-14", ...args);
+    expect(r.out, r.err).toMatch(/^OK ACME-14 .*blocked by ACME-3\n$/);
+  });
+
+  it("makes the issue of new --blocked-by wait for it (positive control)", async () => {
+    const t = rigged();
+    const file = t.file("note.md", "A made-up note\n");
+    const r = await t.run(
+      ...["new", "Made-up thing", "--type", "task", "--body", file, "--blocked-by", "ACME-3"],
+    );
+    expect(r.out).toMatch(/^OK ACME-\d+ created /);
+  });
+
+  it.each([
+    ["no look for a blocker alone", ["blocked-by=ACME-3"], 0],
+    ["one look more next to another change", ["+web", "blocked-by=ACME-3"], 2],
+    ["no look more without a blocker", ["+web"], 1],
+  ])("takes %s", async (_name, args, reads) => {
+    const t = rigged();
+    expect((await t.run("set", "ACME-14", ...args)).code).toBe(0);
+    expect(asked(t, "WriteReadIssue")).toHaveLength(reads);
+  });
+
+  it("names the blocked issue first when both are deleted", async () => {
+    trash();
+    trash(3);
+    const r = await rigged().run("set", "ACME-14", "blocked-by=ACME-3");
+    expect(r.out).toBe("REFUSED ACME-14 is deleted in Linear\n");
+  });
+
+  it("lets a relation stand that arrived before the blocker was deleted", async () => {
+    const t = rigged();
+    t.fake.before("WriteRelationCreate", () => {
+      t.fake.before("WriteBlockers", () => void trash(3));
+    });
+    t.fake.fail({ operation: "WriteRelationCreate", kind: "timeout_after" });
+    const r = await t.run("set", "ACME-14", "blocked-by=ACME-3");
+    expect(r.out).toBe("OK ACME-14 blocked by ACME-3\n");
+    expect(t.issue(3).trashed).toBe(true);
   });
 });

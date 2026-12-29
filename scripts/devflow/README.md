@@ -115,11 +115,15 @@ when someone who is not "me" holds the issue.
 
 An issue in Linear's trash is deleted: `show` says so; `claim`, `set`, `comment`, `doc put` and
 waiting changes for it are refused, `doc get` works. `set` and `claim` refuse an archived one too.
+`blocked-by` (and `new --blocked-by`) also refuses a blocker that is deleted or archived, and then
+`set` changes nothing.
 
 To replace a description or a document, change the file that `show ID body` or `doc get` saved,
 and send that same file. A copy, or a text that changed in Linear since, is refused: fetch it
 again into a new file and redo your change there. Use one file per agent: devflow cannot tell two
 agents apart that send the same file.
+A saved file ends with a line end, so a line added with `echo >>` stands on its own. When the file
+is sent back and Linear's text had no line end, the last one is not sent.
 
 `setup` only adds labels. It never renames or removes. Missing states and label groups are made by
 hand in Linear, and a retired label is restored there. `--check` makes nothing, but like every
@@ -140,7 +144,9 @@ stderr. Long text goes to a file under `.build/devflow`, and its path is printed
 `board`, `next`, `claim` and everything that changes something ask Linear at that moment. A command
 that reaches Linear, `look` too, also sends the changes that wait in the queue. `find`
 searches a local copy, refreshed first, and says so when it could not be. `show` uses the copy only
-when Linear cannot be reached, and says so; blockers and comments are then unknown.
+when Linear cannot be reached, and says so; blockers and comments are then unknown. A deleted issue
+is gone at the next search. One erased for good, or restored, may be shown wrongly until the copy is
+read whole again (`limits.fullRefreshHours`, 24 by default).
 
 A status or label change (`state=`, `+label`, `-label`), `claim`, `assignee=`, `setup` and
 `project complete` are never queued: each is made at once or not at all, so it cannot undo what a

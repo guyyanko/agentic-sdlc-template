@@ -1,5 +1,5 @@
 import type { Command, Ctx } from "../../core/context.ts";
-import { readInput, readInputFile } from "../../core/files.ts";
+import { fromFileText, readInput, readInputFile } from "../../core/files.ts";
 import { knownKeys } from "../../core/key.ts";
 import {
   ANSWER_MAX,
@@ -19,6 +19,7 @@ import {
   connect,
   issueRef,
   type LiveIssue,
+  lookAtBlocker,
   notArchived,
   notDeleted,
   noteRefused,
@@ -122,7 +123,9 @@ async function describe(
     }
     notRefusedBefore(ctx, issue.id, body.text, known);
   }
-  const description = body?.text ?? appendSection(issue.description ?? "", section as string);
+  const description = body
+    ? fromFileText(body.text, issue.description)
+    : appendSection(issue.description ?? "", section as string);
   // A section carries the text from Linear with it, which readInput never saw. A key in it would
   // be kept in the queue, or be masked there and then sent in place of the text.
   if (holdsKey(description, knownKeys(ctx.env, ctx.cwd))) {
@@ -196,6 +199,9 @@ export const command: Command = {
     let shown = ref;
     let textWaits = false;
     let blockerWaits = false;
+
+    // With other changes, a blocker that is gone refuses them all. Alone, the send sees it.
+    if (blocker !== undefined && changes) await lookAtBlocker(client, blocker);
 
     // A status, a label or an assignee: a person may change it too, so it is never sent later.
     if (assignee !== undefined || Object.keys(plain).length > 0) {

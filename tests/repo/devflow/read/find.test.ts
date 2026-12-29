@@ -21,10 +21,11 @@ afterEach(() => vi.restoreAllMocks());
 const ids = (lines: string[]) => lines.map((l) => l.split(" ")[0]);
 const copy = (s: Setup) =>
   JSON.parse(read(join(s.home, ".local", "state", "devflow", "acme-app", "issues.json"))) as Copy;
+const searches = (s: Setup) => s.fake.requests.filter((q) => q.operation === "ReadIssues");
+type Since = { or?: [{ updatedAt: { gte: string } }, unknown] };
+/** The mark each refresh asked from, or "all" for a full read. */
 const filters = (s: Setup) =>
-  s.fake.requests
-    .filter((q) => q.operation === "ReadIssues")
-    .map((q) => (q.variables.filter as { updatedAt?: { gte: string } }).updatedAt?.gte ?? "all");
+  searches(s).map((q) => (q.variables.filter as Since).or?.[0].updatedAt.gte ?? "all");
 const touch = (s: Setup, number: number, at: string, title: string) =>
   Object.assign(issue(s.world, number), { updatedAt: at, title });
 
@@ -79,6 +80,12 @@ describe("linear find", () => {
     s.clock = new Date("2026-01-10T13:00:00.000Z");
     expect(ids((await s.run("linear find lamp")).lines)).toEqual(["ACME-14"]);
     expect(filters(s)).toEqual(["all", "2026-01-06T09:00:00.000Z"]);
+    const team = { key: { eq: "ACME" } };
+    const mark = { gte: "2026-01-06T09:00:00.000Z" };
+    expect(searches(s).map((q) => q.variables.filter)).toEqual([
+      { team },
+      { or: [{ updatedAt: mark }, { archivedAt: mark }], team },
+    ]);
     expect(copy(s).mark).toBe("2026-01-07T09:00:00.000Z");
   });
 
@@ -184,6 +191,43 @@ describe("linear find", () => {
     const at = "2026-01-08T09:00:00.000Z";
     Object.assign(issue(s.world, 14), { updatedAt: at, archivedAt: at });
     expect((await s.run("linear find acme-14")).out).toBe("no issue matches\n");
+  });
+
+  it.each([
+    ["deleted", { trashed: true }],
+    ["archived", {}],
+  ])("drops an issue %s between two finds, whose updated time did not move", async (_n, more) => {
+    const s = await setup();
+    // Another issue is newer, so only its archived time can bring ACME-14 back.
+    const newest = "2026-01-06T09:00:00.000Z";
+    issue(s.world, 3).updatedAt = newest;
+    expect((await s.run("linear find acme-14")).out).toContain("ACME-14");
+    const { mark } = copy(s);
+    expect(mark).toBe(newest);
+    expect(Date.parse(issue(s.world, 14).updatedAt)).toBeLessThan(Date.parse(newest));
+    const at = "2026-02-01T09:00:00.000Z";
+    Object.assign(issue(s.world, 14), { ...more, archivedAt: at });
+    expect((await s.run("linear find acme-14")).out).toBe("no issue matches\n");
+    expect(searches(s)).toHaveLength(2);
+    expect(copy(s).mark).toBe(mark);
+  });
+
+  it("leaves out an issue in the trash that has no archived time", async () => {
+    const s = await setup();
+    issue(s.world, 14).trashed = true;
+    expect((await s.run("linear find acme-14")).out).toBe("no issue matches\n");
+  });
+
+  it("still lists an issue of a copy from an older version, without trashed", async () => {
+    const s = await setup();
+    await s.run("linear find work");
+    const old = copy(s) as unknown as { issues: Record<string, { trashed?: boolean }> };
+    for (const one of Object.values(old.issues)) delete one.trashed;
+    writeFileSync(
+      join(s.home, ".local", "state", "devflow", "acme-app", "issues.json"),
+      JSON.stringify(old),
+    );
+    expect((await s.down("linear find acme-14")).out).toContain("ACME-14");
   });
 
   it("holds the lock while it reads and writes the copy", async () => {

@@ -1,4 +1,4 @@
-import { realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Ctx } from "../../../../scripts/devflow/core/context.ts";
@@ -174,6 +174,43 @@ describe("set", () => {
     writeFileSync(file, "Second");
     expect((await t.run("set", "ACME-14", `body=${file}`)).code).toBe(0);
     expect(t.issue(14).description).toBe("Second");
+  });
+
+  it("lets a line added after the fetched file stand on its own", async () => {
+    t.issue(14).description = "Old";
+    const file = await show(14);
+    appendFileSync(file, "New\n");
+    expect((await t.run("set", "ACME-14", `body=${file}`)).code).toBe(0);
+    expect(t.issue(14).description).toBe("Old\nNew");
+    expect(recorded(file)).toBe(textHash("Old\nNew"));
+  });
+
+  it.each([
+    ["no line end", "Old"],
+    ["one line end", "Old\n"],
+    ["two line ends", "Old\n\n"],
+  ])("keeps a description with %s when the fetched file is sent back", async (_name, live) => {
+    t.issue(14).description = live;
+    const file = await show(14);
+    expect(readFileSync(file, "utf8")).toBe(live === "Old" ? "Old\n" : live);
+    expect((await t.run("set", "ACME-14", `body=${file}`, "+web")).code).toBe(0);
+    expect((await t.run("set", "ACME-14", `body=${file}`)).code).toBe(0);
+    expect(t.issue(14).description).toBe(live);
+    expect(updates().map((u) => (u.input as { description: string }).description)).toEqual([
+      live,
+      live,
+    ]);
+  });
+
+  it("refuses an empty description's file as it is, and keeps the line end of a new text", async () => {
+    t.issue(14).description = "";
+    const file = await show(14);
+    expect(readFileSync(file, "utf8")).toBe("");
+    const empty = await t.run("set", "ACME-14", `body=${file}`);
+    expect(empty.out).toMatch(/^REFUSED the file is empty/);
+    appendFileSync(file, "New\n");
+    expect((await t.run("set", "ACME-14", `body=${file}`)).code).toBe(0);
+    expect(t.issue(14).description).toBe("New\n");
   });
 
   it("refuses to replace a description that was changed in Linear", async () => {
