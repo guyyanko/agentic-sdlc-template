@@ -1,6 +1,8 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { main } from "../../scripts/devflow/cli.ts";
 import { findSection, sections } from "../../scripts/devflow/flow/markdown.ts";
 import { fillPrompt, parsePrompts, safetyBlock } from "../../scripts/devflow/flow/prompts.ts";
 import { LINEAR_COMMANDS } from "../../scripts/devflow/linear/commands/index.ts";
@@ -30,6 +32,23 @@ const KIT_DOCS = [
   ...walk(".claude/agents"),
   ...walk(".claude/skills"),
 ];
+
+const requestScript = read("scripts/team/request.sh");
+const requestUsage = requestScript.slice(
+  requestScript.indexOf("usage() {"),
+  requestScript.indexOf("USAGE\n}"),
+);
+
+/** What a document shows as code: fenced blocks, indented command lines and backtick spans. */
+const codeIn = (text: string) => {
+  const fence = /^ *```[^\n]*\n[\s\S]*?^ *```/gm;
+  const rest = text.replace(fence, "");
+  return [
+    ...(text.match(fence) ?? []),
+    ...(rest.match(/^ {4}\S.*$/gm) ?? []),
+    ...(rest.match(/`[^`\n]+`/g) ?? []),
+  ];
+};
 
 const PLANNING_ROLES = ["product-manager", "ux-designer", "lead-planner"];
 
@@ -171,8 +190,9 @@ describe("task tracking in local files", () => {
   });
 
   it("lists the same task statuses in board.md and in /build", () => {
+    const table = findSection(sections(board()), "4")[0]?.text ?? "";
     for (const status of ["todo", "dev", "review", "merged", "failed", "blocked", "replaced"]) {
-      expect(board(), status).toContain(`\`${status}\``);
+      expect(table, status).toContain(`\`${status}\``);
       expect(skill(), status).toContain(`\`${status}\``);
     }
   });
@@ -205,6 +225,20 @@ describe("task tracking in local files", () => {
     for (const t of named) {
       expect(existsSync(join(root, "docs/process/templates", t)), t).toBe(true);
     }
+  });
+
+  it("keeps HTML comments, which publish refuses, out of the pull request template", () => {
+    expect(read("docs/process/templates/pr-body.md")).not.toContain("<!--");
+  });
+
+  it("tells a reviewer that a follow-up line begins with a dash, or finish leaves it", () => {
+    expect(read("docs/process/templates/review.md")).toContain("each line begins with `- `");
+  });
+
+  it("merges in protocol section 9 only the commit that was last pushed", () => {
+    const part = findSection(sections(read("docs/process/protocol.md")), "9")[0]?.text ?? "";
+    expect(part).toContain("--match-head-commit");
+    expect(part).toContain("last-push");
   });
 
   it("ends the pull request body with the request's id", () => {
@@ -470,9 +504,8 @@ describe("safety", () => {
 });
 
 describe("the kit and its scripts agree", () => {
-  const script = read("scripts/team/request.sh");
-  const usage = script.slice(script.indexOf("usage() {"), script.indexOf("USAGE\n}"));
-  const commands = [...usage.matchAll(/^ {2}([a-z-]+) /gm)].map((m) => m[1] as string);
+  const script = requestScript;
+  const commands = [...requestUsage.matchAll(/^ {2}([a-z-]+) /gm)].map((m) => m[1] as string);
 
   it("names only request.sh commands that exist", () => {
     expect(commands).toContain("sync");
@@ -574,16 +607,6 @@ describe("the kit and devflow agree", () => {
   const map = cli.match(/const TOP = new Map<string, Command>\(\[\n([\s\S]*?)\n\]\);/)?.[1] ?? "";
   const top = [...[...map.matchAll(/\["([a-z]+)", /g)].map((m) => m[1] as string), "linear"];
 
-  /** What a document shows as code: fenced blocks, indented command lines and backtick spans. */
-  const codeIn = (text: string) => {
-    const fence = /^ *```[^\n]*\n[\s\S]*?^ *```/gm;
-    const rest = text.replace(fence, "");
-    return [
-      ...(text.match(fence) ?? []),
-      ...(rest.match(/^ {4}\S.*$/gm) ?? []),
-      ...(rest.match(/`[^`\n]+`/g) ?? []),
-    ];
-  };
   /** Every command after `devflow` or `devflow.sh` in code; a placeholder or an option is none. */
   const commandsIn = (text: string) =>
     codeIn(text).flatMap((code) =>
@@ -627,6 +650,79 @@ describe("the kit and devflow agree", () => {
     const good = "`devflow linear next`, `devflow publish <id>`, `devflow.sh <command> --help`";
     expect(unknownIn(good)).toEqual([]);
     expect(unknownIn("devflow is optional, and prose is not a command")).toEqual([]);
+  });
+
+  const GUIDE = "scripts/devflow/README.md";
+  const linear = [...LINEAR_COMMANDS.keys()];
+  /** The guide leaves out the word `devflow` (and at times `linear`): put them back. */
+  const spelledOut = (guide: string) =>
+    guide.replace(/`([a-z]+)(?=[ `])/g, (span, word: string) => {
+      if (linear.includes(word)) return `\`devflow linear ${word}`;
+      return top.includes(word) ? `\`devflow ${word}` : span;
+    });
+  /** Each `--option` in code that the usage of the command before it, on that line, lacks. */
+  const wrongOptions = async (text: string) => {
+    const home = mkdtempSync(join(tmpdir(), "kit-help-"));
+    const usages = new Map<string, string>();
+    for (const argv of [...top.map((n) => [n]), ...linear.map((n) => ["linear", n])]) {
+      const out: string[] = [];
+      const io = { cwd: home, env: { HOME: home }, out: (l: string) => out.push(l) };
+      await main([...argv, "--help"], { ...io, err: () => {} });
+      usages.set(`devflow ${argv.join(" ")}`, out.join("\n"));
+    }
+    // A request.sh command's usage runs to the next line indented by two spaces.
+    for (const part of requestUsage.split(/\n(?= {2}[a-z]|Env:)/).slice(1)) {
+      usages.set(`request.sh ${part.trim().split(" ")[0]}`, part);
+    }
+    rmSync(home, { recursive: true });
+    const command =
+      /\b(devflow)(?:\.sh)?[ \t]+([A-Za-z][\w-]*(?:(?<=linear)[ \t]+[a-z]+)?)|\b(request\.sh)[ \t]+([a-z-]+)/g;
+    const lines = codeIn(text).flatMap((code) => code.split("\n"));
+    return lines.flatMap((line) => {
+      // Quoted text belongs to the value of an option, such as a git command in --note.
+      const bare = line.replace(/"[^"]*"/g, "");
+      const found = [...bare.matchAll(command)];
+      return found.flatMap((m, i) => {
+        const name = `${m[1] ?? m[3]} ${m[2] ?? m[4]}`;
+        const after = bare.slice(m.index + m[0].length, found[i + 1]?.index);
+        const known = [...(usages.get(name) ?? "").matchAll(/--[a-z-]+/g)].map((o) => o[0]);
+        return [...after.matchAll(/--[a-z][a-z-]*/g)]
+          .filter(([option]) => option !== "--help" && !known.includes(option))
+          .map(([option]) => `${name} ${option}`);
+      });
+    });
+  };
+
+  it("names only options that the usage of each devflow and request.sh command has", async () => {
+    for (const doc of docs) {
+      const text = doc === GUIDE ? spelledOut(read(doc)) : read(doc);
+      expect(await wrongOptions(text), doc).toEqual([]);
+    }
+    expect(unknownIn(spelledOut(read(GUIDE)))).toEqual([]);
+  });
+
+  it("flags a wrong option after devflow, a guide span and request.sh (positive control)", async () => {
+    const bad =
+      "`devflow finish <id> --give-up --no` `bash scripts/team/request.sh sync <id> --rebase`";
+    expect(await wrongOptions(bad)).toEqual([
+      "devflow finish --give-up",
+      "devflow finish --no",
+      "request.sh sync --rebase",
+    ]);
+    const guide = spelledOut(
+      "`publish --chek` `linear claim X --kinds a` `setup --fix` `linear tidy`",
+    );
+    expect(await wrongOptions(guide)).toEqual([
+      "devflow publish --chek",
+      "devflow linear claim --kinds",
+      "devflow linear setup --fix",
+    ]);
+    expect(unknownIn(guide)).toEqual(["devflow linear tidy"]);
+    const good = [
+      '`devflow finish <id> --help` `devflow prompt fix <id> --note "git rebase --onto x"`',
+      "`devflow status; bash scripts/team/request.sh sync <id> --from x`",
+    ];
+    expect(await wrongOptions(good.join(" "))).toEqual([]);
   });
 });
 
