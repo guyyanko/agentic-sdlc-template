@@ -100,6 +100,7 @@ options. Text that is sent to Linear always comes from a file.
 | Comment | `linear comment ACME-14 notes.md` |
 | Fetch a document into a new file, then store that file | `linear doc get Harbor "Plan" plan.md` / `linear doc put Harbor "Plan" plan.md` |
 | New project | `linear project create "Pier" --body pier.md` |
+| Start a project, so that next sees its issues | `linear project start "Pier"` |
 | Project status update | `linear project update "Harbor" status.md --health atRisk` |
 | Milestones: list, add | `linear project milestones "Harbor"` / `linear project milestone "Harbor" "M3"` |
 | Finish a project | `linear project complete "Harbor"` |
@@ -148,9 +149,10 @@ when Linear cannot be reached, and says so; blockers and comments are then unkno
 is gone at the next search. One erased for good, or restored, may be shown wrongly until the copy is
 read whole again (`limits.fullRefreshHours`, 24 by default).
 
-A status or label change (`state=`, `+label`, `-label`), `claim`, `assignee=`, `setup` and
-`project complete` are never queued: each is made at once or not at all, so it cannot undo what a
-person did in the meantime. After `FAILED`, look at the issue before you repeat it.
+A status or label change (`state=`, `+label`, `-label`), `claim`, `assignee=`, `setup`,
+`project start` and `project complete` are never queued: each is made at once or not at all, so it
+cannot undo what a person did in the meantime. After `FAILED`, look at the issue before you repeat
+it.
 
 Other changes may answer `OK ... queued` when Linear cannot be reached. They are kept on this
 computer and sent by the next command that reaches Linear; do not repeat them. If `set` made the

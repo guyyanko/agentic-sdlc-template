@@ -46,6 +46,7 @@ export const LINEAR_HELP = `devflow linear <command>        (text always comes f
   comment ID FILE
   doc get|put PROJECT|ID "TITLE" FILE
   project create "NAME" [--body FILE]
+  project start "NAME"
   project update "NAME" FILE [--health onTrack|atRisk|offTrack]
   project milestones "NAME"
   project milestone "NAME" "TITLE" [--date YYYY-MM-DD]

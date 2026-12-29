@@ -19,8 +19,10 @@ export type WriteOp =
   | "documentCreate"
   | "documentUpdate"
   | "projectCreate"
-  /** Changes the project itself. Only `project complete` uses it, which never queues it. */
+  /** Completes a project. Only `project complete` uses it, which never queues it. */
   | "projectUpdate"
+  /** Starts a project. Only `project start` uses it, which never queues it. */
+  | "projectStart"
   /** A status update on a project. */
   | "projectUpdateCreate"
   | "milestoneCreate";
@@ -481,44 +483,70 @@ const projectCreate = create(
       : null,
 );
 
-/** The project, when it is completed: the one change `projectUpdate` makes. */
-async function completed(client: LinearClient, w: Write): Promise<object | null> {
+export async function projectStatusType(client: LinearClient, id: unknown): Promise<string> {
   const { project } = await client.query<{ project: { status: { type: string } } }>(
     work.PROJECT_STATUS_OF,
-    { id: w.id },
+    { id },
   );
-  return project.status.type === "completed" ? project : null;
+  return project.status.type;
 }
 
-const projectUpdate: Operation = {
-  async check(client, w, maybeWritten) {
-    // Sent before: one look, never a second send. A person may have set another status since.
-    if (maybeWritten) {
+/** A completed or canceled project stays as it is. */
+export function notFinished(ref: string, type: string): void {
+  if (type === "completed" || type === "canceled") {
+    throw new Refusal(`${ref} is ${type}; a finished project is not started again`);
+  }
+}
+
+/**
+ * A change of a project's status to one of this type, never sent a second time. `before` is the
+ * newest look before the send: it refuses, or gives what Linear holds when nothing is to be sent.
+ */
+function projectChange(
+  type: "completed" | "started",
+  before: (client: LinearClient, w: Write) => Promise<object | null>,
+): Operation {
+  const changed = async (client: LinearClient, w: Write): Promise<object | null> =>
+    (await projectStatusType(client, w.id)) === type ? { type } : null;
+  return {
+    async check(client, w, maybeWritten) {
+      if (!maybeWritten) return before(client, w);
+      // Sent before: one look, never a second send. A person may have set another status since.
       // A look that is refused must not read as a refusal of the change, which may have arrived.
-      const there = await completed(client, w).catch(() => {
+      const there = await changed(client, w).catch(() => {
         throw new NotKnown(w);
       });
       if (there) return there;
       throw new Failure(
-        `${w.ref} is not completed in Linear, and the change is not sent again; look at the project before you run the command again`,
+        `${w.ref} is not ${type} in Linear, and the change is not sent again; look at the project before you run the command again`,
       );
-    }
-    // The newest look before the send: what was decided earlier may not hold any more.
-    const left = await listed(client, work.PROJECT_ISSUES, "issues", {
-      filter: { project: { id: { eq: w.id } }, state: { type: { nin: FINISHED_TYPES } } },
-    });
-    if (left.length > 0) {
-      const issues = left.length === 1 ? "1 unfinished issue" : `${left.length} unfinished issues`;
-      throw new Refusal(`${w.ref} still has ${issues}; not completed`);
-    }
-    return null;
-  },
-  confirm: completed,
-  async prepare(client, w) {
-    const vars = { id: w.id, input: w.input };
-    return () => mutate(client, work.PROJECT_UPDATE, vars, "projectUpdate", "project");
-  },
-};
+    },
+    confirm: changed,
+    async prepare(client, w) {
+      const vars = { id: w.id, input: w.input };
+      return () => mutate(client, work.PROJECT_UPDATE, vars, "projectUpdate", "project");
+    },
+  };
+}
+
+/** What was decided earlier about the unfinished issues may not hold any more. */
+const projectUpdate = projectChange("completed", async (client, w) => {
+  const left = await listed(client, work.PROJECT_ISSUES, "issues", {
+    filter: { project: { id: { eq: w.id } }, state: { type: { nin: FINISHED_TYPES } } },
+  });
+  if (left.length > 0) {
+    const issues = left.length === 1 ? "1 unfinished issue" : `${left.length} unfinished issues`;
+    throw new Refusal(`${w.ref} still has ${issues}; not completed`);
+  }
+  return null;
+});
+
+/** `already`: somebody started it since the command looked, so nothing is sent. */
+const projectStart = projectChange("started", async (client, w) => {
+  const type = await projectStatusType(client, w.id);
+  notFinished(w.ref, type);
+  return type === "started" ? { already: true } : null;
+});
 
 const projectUpdateCreate = create(
   work.PROJECT_UPDATE_CREATE,
@@ -602,6 +630,7 @@ const OPERATIONS: Record<WriteOp, Operation> = {
   documentUpdate,
   projectCreate,
   projectUpdate,
+  projectStart,
   projectUpdateCreate,
   milestoneCreate,
   issueCreate: {

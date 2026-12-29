@@ -6,6 +6,7 @@ import { KEY, type Rig, SHAPED } from "../write/helpers.ts";
 import { asked, intercept, list, queue, refusedConnection, rejected, withRig } from "./helpers.ts";
 
 const rigged = withRig();
+const CREATED = 'created, not started; "linear next" looks at it only after "linear project start"';
 
 const HARBOR = uid(6, 1);
 const COMPLETED = uid(5, 4);
@@ -21,7 +22,7 @@ describe("project create", () => {
     const t = rigged();
     t.file("body.md", "What it is\n");
     const r = await project(t, "create", "Reef", "--body", "body.md");
-    expect(r.out).toBe('OK "Reef" created\n');
+    expect(r.out).toBe(`OK "Reef" ${CREATED}\n`);
     expect(named(t, "Reef")).toMatchObject([{ teamIds: [uid(1, 1)], content: "What it is\n" }]);
   });
 
@@ -35,7 +36,7 @@ describe("project create", () => {
   it("leaves one project when the answer is lost", async () => {
     const t = rigged();
     t.fake.fail({ operation: "WorkProjectCreate", kind: "timeout_after" });
-    expect((await project(t, "create", "Reef")).out).toBe('OK "Reef" created\n');
+    expect((await project(t, "create", "Reef")).out).toBe(`OK "Reef" ${CREATED}\n`);
     expect(named(t, "Reef")).toHaveLength(1);
     expect(asked(t, "WorkProjectCreate")).toHaveLength(1);
   });
@@ -370,6 +371,244 @@ describe("project complete", () => {
   });
 });
 
+describe("project start", () => {
+  const BACKLOG = uid(5, 1);
+  const PLANNED = uid(5, 2);
+  const STARTED = uid(5, 3);
+  const CANCELED = uid(5, 5);
+  const PAUSED = uid(5, 6);
+  const REVIEW = uid(5, 7);
+  const statusOf = (t: Rig) => named(t, "Lagoon")[0]?.statusId;
+  const set = (t: Rig, statusId: string) =>
+    void Object.assign(named(t, "Lagoon")[0] ?? {}, { statusId });
+  const start = (t: Rig) => project(t, "start", "Lagoon");
+  const addStatus = (t: Rig, id: string, name: string, type: string, position: number) =>
+    void t.world.projectStatuses.push({ id, name, type, position });
+  const STARTED_NOW = 'OK "Lagoon" started\n';
+  const ALREADY = 'OK "Lagoon" is started already\n';
+
+  it.each([
+    ["Backlog", BACKLOG],
+    ["Planned", PLANNED],
+    ["a paused status", PAUSED],
+  ])("starts a project from %s", async (_name, from) => {
+    const t = rigged();
+    addStatus(t, PAUSED, "Paused", "paused", 9);
+    set(t, from);
+    expect((await start(t)).out).toBe(STARTED_NOW);
+    expect(statusOf(t)).toBe(STARTED);
+    expect(asked(t, "WorkProjectUpdate")).toHaveLength(1);
+  });
+
+  it("takes the first status of the type started, in Linear's order", async () => {
+    const t = rigged();
+    addStatus(t, REVIEW, "Review", "started", -1);
+    expect((await start(t)).out).toBe(STARTED_NOW);
+    expect(statusOf(t)).toBe(REVIEW);
+  });
+
+  it.each([
+    ["In Progress", STARTED],
+    ["another status of that type", REVIEW],
+  ])("sends nothing for a project that is started already: %s", async (_name, from) => {
+    const t = rigged();
+    addStatus(t, REVIEW, "Review", "started", 9);
+    set(t, from);
+    const r = await start(t);
+    expect([r.code, r.out]).toEqual([0, ALREADY]);
+    // Decided by the first look: no status is read to set it.
+    expect(asked(t, "IdsProjectStatuses")).toEqual([]);
+    expect(asked(t, "WorkProjectUpdate")).toEqual([]);
+    expect(statusOf(t)).toBe(from);
+  });
+
+  it.each([
+    ["completed", COMPLETED],
+    ["canceled", CANCELED],
+  ])("refuses a project that is %s, and sends nothing", async (word, from) => {
+    const t = rigged();
+    set(t, from);
+    const r = await start(t);
+    expect([r.code, r.out]).toEqual([
+      1,
+      `REFUSED "Lagoon" is ${word}; a finished project is not started again\n`,
+    ]);
+    expect(asked(t, "IdsProjectStatuses")).toEqual([]);
+    expect(asked(t, "WorkProjectUpdate")).toEqual([]);
+    expect(statusOf(t)).toBe(from);
+  });
+
+  it.each([
+    [
+      "completed",
+      COMPLETED,
+      'REFUSED "Lagoon" is completed; a finished project is not started again\n',
+    ],
+    [
+      "canceled",
+      CANCELED,
+      'REFUSED "Lagoon" is canceled; a finished project is not started again\n',
+    ],
+    ["started", STARTED, ALREADY],
+  ])(
+    "looks again before it sends: a project that a person set to %s meanwhile",
+    async (_name, theirs, out) => {
+      const t = rigged();
+      // Set after the command's own look, while the statuses are read.
+      t.fake.before("IdsProjectStatuses", () => set(t, theirs));
+      expect((await start(t)).out).toBe(out);
+      expect(asked(t, "WorkProjectUpdate")).toEqual([]);
+      expect(statusOf(t)).toBe(theirs);
+    },
+  );
+
+  it.each(["timeout_after", "drop_after"] as const)(
+    "is OK after %s, where it arrived, with 1 request",
+    async (kind) => {
+      const t = rigged();
+      t.fake.fail({ operation: "WorkProjectUpdate", kind });
+      expect((await start(t)).out).toBe(STARTED_NOW);
+      expect(asked(t, "WorkProjectUpdate")).toHaveLength(1);
+      expect(statusOf(t)).toBe(STARTED);
+    },
+  );
+
+  const NOT_STARTED =
+    'FAILED "Lagoon" is not started in Linear, and the change is not sent again; look at the project before you run the command again\n';
+
+  it.each(["timeout_before", "http_500"] as const)(
+    "fails after %s, where it did not arrive, and is not sent again",
+    async (kind) => {
+      const t = rigged();
+      t.fake.fail({ operation: "WorkProjectUpdate", kind });
+      const r = await start(t);
+      expect([r.code, r.out]).toEqual([1, NOT_STARTED]);
+      expect(asked(t, "WorkProjectUpdate")).toHaveLength(1);
+      expect(statusOf(t)).toBe(PLANNED);
+      expect(queue(t)).toEqual([]);
+    },
+  );
+
+  it.each(["drop_after", "timeout_after", "http_500", "timeout_before"] as const)(
+    "keeps a status that a person set after the send, when the answer was lost: %s",
+    async (kind) => {
+      const t = rigged();
+      // Set after the send and before the look that follows it.
+      t.fake.before("WorkProjectUpdate", () =>
+        t.fake.before("WorkProjectStatusOf", () => set(t, BACKLOG)),
+      );
+      t.fake.fail({ operation: "WorkProjectUpdate", kind });
+      expect((await start(t)).out).toBe(NOT_STARTED);
+      expect(asked(t, "WorkProjectUpdate")).toHaveLength(1);
+      expect(statusOf(t)).toBe(BACKLOG);
+    },
+  );
+
+  it("is not sent a second time after too many requests", async () => {
+    const t = rigged();
+    t.fake.fail({ operation: "WorkProjectUpdate", kind: "rate_limit", retryAfterSec: 1 });
+    const r = await start(t);
+    expect(r.out).toMatch(/^FAILED Linear says there were too many requests; nothing was changed/);
+    expect(asked(t, "WorkProjectUpdate")).toHaveLength(1);
+    expect(statusOf(t)).toBe(PLANNED);
+    expect(queue(t)).toEqual([]);
+  }, 30_000);
+
+  it.each(["http_500", "forbidden", "graphql_error"] as const)(
+    "says it is not known when the answer was lost and the look fails (%s)",
+    async (look) => {
+      const t = rigged();
+      t.fake.before("WorkProjectUpdate", () =>
+        t.fake.fail({ operation: "WorkProjectStatusOf", kind: look }),
+      );
+      t.fake.fail({ operation: "WorkProjectUpdate", kind: "drop_after" });
+      const r = await start(t);
+      expect([r.code, r.out]).toEqual([
+        1,
+        'FAILED it is not known whether "Lagoon" was started; look at the project in Linear before you run the command again\n',
+      ]);
+      expect(asked(t, "WorkProjectUpdate")).toHaveLength(1);
+      expect(queue(t)).toEqual([]);
+    },
+  );
+
+  it("is OK when Linear answers in part and the project is started", async () => {
+    const t = rigged();
+    t.fake.fail({ operation: "WorkProjectUpdate", kind: "partial" });
+    expect((await start(t)).out).toBe(STARTED_NOW);
+    expect(asked(t, "WorkProjectUpdate")).toHaveLength(1);
+  });
+
+  it.each([
+    ["forbidden", "FAILED this key may not do that: You do not have permission\n", true],
+    ["graphql_error", "FAILED Linear refused: The fake was told to refuse this\n", false],
+  ] as const)("passes on %s", async (kind, out, remembered) => {
+    const t = rigged();
+    t.fake.fail({ operation: "WorkProjectUpdate", kind });
+    expect((await start(t)).out).toBe(out);
+    expect(ids(t) !== undefined).toBe(remembered);
+    expect(statusOf(t)).toBe(PLANNED);
+    expect(queue(t)).toEqual([]);
+  });
+
+  it.each(["http_500", "timeout_before", "rate_limit"] as const)(
+    "changes and queues nothing when the first look at the project fails: %s",
+    async (kind) => {
+      const t = rigged();
+      t.fake.fail({ operation: "WorkProjectStatusOf", kind, retryAfterSec: 3600 });
+      const r = await start(t);
+      expect(r.code).toBe(1);
+      expect(r.out).toMatch(/^FAILED nothing was queued or changed: /);
+      expect(asked(t, "WorkProjectUpdate")).toEqual([]);
+      expect(queue(t)).toEqual([]);
+    },
+  );
+
+  it("is not done while older changes wait", async () => {
+    const t = rigged();
+    t.file("status.md", "Going well\n");
+    t.fake.fail({ operation: "WorkProjectUpdateCreate", kind: "http_500", times: 9 });
+    t.fake.fail({ operation: "WorkFindProjectUpdate", kind: "http_500", times: 9 });
+    await project(t, "update", "Harbor", "status.md");
+    const r = await start(t);
+    expect(r.out).toBe("FAILED older changes are still waiting to be sent; nothing was changed\n");
+    expect(asked(t, "WorkProjectUpdate")).toEqual([]);
+  });
+
+  it("changes and queues nothing when Linear goes away at the last step", async () => {
+    const t = rigged();
+    intercept("WorkProjectUpdate", refusedConnection);
+    const r = await start(t);
+    expect(r.out).toBe(
+      "FAILED nothing was queued or changed: Linear cannot be reached (ECONNREFUSED)\n",
+    );
+    expect(queue(t)).toEqual([]);
+  });
+
+  it("changes and queues nothing when Linear is down", async () => {
+    const t = rigged();
+    const r = await t.away("project", "start", "Lagoon");
+    expect(r.out).toMatch(/^FAILED nothing was queued or changed: /);
+    expect(queue(t)).toEqual([]);
+  });
+});
+
+// Linear's schema allows the record of a change to be null, with `success` true.
+describe("a status change that Linear answers without the project", () => {
+  const noProject = () =>
+    Response.json({ data: { projectUpdate: { success: true, project: null } } });
+
+  it.each([
+    ["start", "started"],
+    ["complete", "completed"],
+  ])("is OK for project %s", async (action, done) => {
+    const t = rigged();
+    intercept("WorkProjectUpdate", noProject);
+    const r = await project(t, action, "Lagoon");
+    expect([r.code, r.out]).toEqual([0, `OK "Lagoon" ${done}\n`]);
+  });
+});
+
 describe("a name or title that goes to Linear", () => {
   it.each([
     ["a project name", "name", (key: string) => ["create", `a ${key}`]],
@@ -403,6 +642,8 @@ describe("project usage", () => {
     [["project", "create", "Reef", "--body"]],
     [["project", "update", "Harbor", "a.md", "--health", "fine"]],
     [["project", "complete", "Harbor", "--force"]],
+    [["project", "start"]],
+    [["project", "start", "Harbor", "--force"]],
   ])("answers %j with exit 2 and sends nothing", async (args) => {
     const t = rigged();
     expect((await t.run(...args)).code).toBe(2);

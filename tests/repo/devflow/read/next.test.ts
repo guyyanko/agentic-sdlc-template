@@ -26,6 +26,9 @@ const done = (s: Setup, ...numbers: number[]) => {
   for (const n of numbers) issue(s.world, n).stateId = state(s.world, "Done");
 };
 
+const NOT_STARTED =
+  'NONE no started project has unfinished issues; one that is not started is left out until "linear project start"';
+
 describe("linear next", () => {
   it("follows the manual order inside a milestone, not the numbers", async () => {
     const s = await setup();
@@ -206,17 +209,30 @@ describe("linear next", () => {
     expect(await next(s)).toEqual(["NONE nothing in project Harbor can be picked up"]);
   });
 
+  it("names the way from project create to an offered issue: project start", async () => {
+    const s = await setup();
+    for (const p of s.world.projects) p.statusId = uid(5, 2);
+    expect((await s.run("linear project create Reef")).code).toBe(0);
+    expect((await s.run("linear project milestone Reef M1")).code).toBe(0);
+    const reef = s.world.projects.find((p) => p.name === "Reef");
+    const first = s.world.milestones.find((m) => m.projectId === reef?.id);
+    add(s.world, 70, { projectId: reef?.id as string, projectMilestoneId: first?.id as string });
+    expect(await next(s)).toEqual([NOT_STARTED]);
+    expect((await s.run("linear project start Reef")).out).toBe('OK "Reef" started\n');
+    expect((await next(s))[0]).toBe("NEXT ACME-70 Made-up work 70");
+  });
+
   it("says NONE without a started project, and for an ignored one", async () => {
     const s = await setup();
     for (const p of s.world.projects) p.statusId = uid(5, 2);
-    expect(await next(s)).toEqual(["NONE no started project has unfinished issues"]);
+    expect(await next(s)).toEqual([NOT_STARTED]);
     const ignored = await setup({
       config: {
         ...ACME_CONFIG,
         linear: { ...ACME_CONFIG.linear, projects: { ignore: ["Harbor"] } },
       },
     });
-    expect(await next(ignored)).toEqual(["NONE no started project has unfinished issues"]);
+    expect(await next(ignored)).toEqual([NOT_STARTED]);
   });
 
   it("caps the skipped lines", async () => {
