@@ -35,9 +35,9 @@ SIZE="$(read_field size || true)"
 LOOP_RULES="In loop mode never ask a question: if you need an answer or a go, write the block in $DIR/needs-user.md, mark the status and stop. First look at what the request was waiting for (unticked items in needs-user.md, whether the pull request is merged) and continue from there. If the status before this cycle was waiting_go, the person reran the loop to say go."
 CYCLE="run exactly one cycle, then run bash scripts/team/request.sh mark $ID <status> with the status the request is in now, then stop."
 if [[ "$SIZE" == "large" ]]; then
-  PROMPT="Read ORCHESTRATE.md, docs/process/board.md and docs/process/protocol.md, then run request $ID in loop mode: $CYCLE $LOOP_RULES"
+  PROMPT="Read ORCHESTRATE.md (read docs/process/ as its section 0 says: by section, never all of it), then run request $ID in loop mode: $CYCLE $LOOP_RULES"
 else
-  PROMPT="Read .claude/skills/build/SKILL.md, docs/process/board.md and docs/process/protocol.md, then resume request $ID in loop mode: $CYCLE $LOOP_RULES"
+  PROMPT="Read .claude/skills/build/SKILL.md (read docs/process/ as its section 2 says: by section, never all of it), then resume request $ID in loop mode: $CYCLE $LOOP_RULES"
 fi
 
 if [[ "${TEAM_DRY_RUN:-}" == "1" ]]; then
@@ -46,7 +46,7 @@ if [[ "${TEAM_DRY_RUN:-}" == "1" ]]; then
 fi
 
 if [[ ! -d "$DIR" ]]; then
-  echo "There is no request called $ID here. Start one with /build in Claude, or list them with: bash scripts/team/request.sh status" >&2
+  echo "There is no request called $ID here. Start one with /build in Claude, or list them with: bash scripts/devflow/devflow.sh status" >&2
   exit 2
 fi
 

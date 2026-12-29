@@ -1,4 +1,4 @@
-<!-- How to use: the coordinator writes this to .build/requests/<id>/request.md right after `request.sh new`, and updates it when the person answers a question. Only the coordinator edits it. -->
+<!-- How to use: the coordinator writes this to .build/requests/<id>/request.md right after `devflow start`, and updates it when the person answers a question. Only the coordinator edits it. -->
 ## Request
 > <the person's words, verbatim>
 

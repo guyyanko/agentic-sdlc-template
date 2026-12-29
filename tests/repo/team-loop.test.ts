@@ -129,21 +129,24 @@ describe("scripts/build-loop.sh", () => {
   it("sends a large request to ORCHESTRATE.md and the others to the /build skill, never to ask a question", () => {
     setup("running", "large");
     const large = loop({ STUB_STATUS: "pr_open" }).calls[0] ?? "";
-    expect(large).toMatch(
-      /^Read ORCHESTRATE\.md, docs\/process\/board\.md and docs\/process\/protocol\.md/,
-    );
+    expect(large).toMatch(/^Read ORCHESTRATE\.md \(read docs\/process\/ as its section 0 says/);
     expect(large).toContain(`run request ${ID} in loop mode`);
     expect(large).not.toContain("SKILL.md");
 
     rmSync(prompts, { force: true });
     setup("running", "small");
     const small = loop({ STUB_STATUS: "pr_open" }).calls[0] ?? "";
-    expect(small).toContain("Read .claude/skills/build/SKILL.md");
+    expect(small).toMatch(
+      /^Read \.claude\/skills\/build\/SKILL\.md \(read docs\/process\/ as its section 2 says/,
+    );
     expect(small).not.toContain("ORCHESTRATE.md");
     for (const p of [large, small]) {
       expect(p).toContain(`bash scripts/team/request.sh mark ${ID} <status>`);
       expect(p).toContain("In loop mode never ask a question");
       expect(p).toContain("First look at what the request was waiting for");
+      expect(p).toContain("by section, never all of it");
+      expect(p).not.toContain("docs/process/protocol.md");
+      expect(p).not.toContain("docs/process/board.md");
     }
   });
 

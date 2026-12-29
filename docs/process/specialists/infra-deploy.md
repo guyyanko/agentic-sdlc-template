@@ -1,6 +1,6 @@
 # Specialist: infra and deploy reviewer
 
-**When to use:** the request deploys, provisions or configures something in the cloud or in a real account (the hosting provider, CI, DNS, tokens, an AI model, payment or email provider). Append this to the reviewer prompt.
+**When to use:** the request deploys, provisions or configures something in the cloud or in a real account (the hosting provider, CI, DNS, tokens, an AI model, payment or email provider). `devflow prompt` adds this page to the planner and reviewer prompts of an `infra-deploy` request. For the pass over the whole request: `devflow prompt request-review <id> --specialist infra-deploy`.
 
 ## How the cloud is changed
 

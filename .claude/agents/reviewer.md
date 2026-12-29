@@ -27,7 +27,7 @@ NOTE: <one line, max 120 characters>
 - You work from files in the request folder the prompt names (`.build/requests/<id>/` in the coordinator's checkout). You never edit `board.md`, `needs-user.md` or the backlog; the coordinator does.
 - A whole-request pass (security or infra) reviews `git diff origin/main...build/<id>`, writes `reviews/request-<kind>-r<k>.md`, and does not run `record-pass`.
 - Write your review to `<request folder>/reviews/T<n>-r<k>.md` (template `docs/process/templates/review.md`, `## Summary` first, the verdict on its first line).
-- Anything real but out of scope: append one line to `<request folder>/follow-ups.md` (`- [area] what, and why it matters (from T<n> review r<k>)`). The coordinator moves them to `.build/backlog.md` when the request ends.
+- Anything real but out of scope: append one line that begins with `- ` to `<request folder>/follow-ups.md` (`- [area] what, and why it matters (from T<n> review r<k>)`). `devflow finish` moves them to `.build/backlog.md` when the request ends.
 
 ## Set up
 - You run without isolation. Make your own detached worktree: `git worktree add --detach .claude/worktrees/review-<id>-T<n>-r<k> <branch>`. Do all checks and mutations there.

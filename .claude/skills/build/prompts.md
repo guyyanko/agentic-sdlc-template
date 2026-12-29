@@ -39,7 +39,7 @@ Every role works from files. Planning roles write their questions for the person
 - `definition-answers`: after the person answers, `SendMessage` the same product manager. Write the answers into `request.md` first.
 - `developer`: Paste UNSLOP into the developer prompt when the brief's `**Skills:**` line names `unslop:unslop`; leave the marker out otherwise.
 - `sync-conflict`: the task id is the next free number, so its report and review have names. The coordinator lands that branch with `request.sh sync <id> --from <branch>` after a reviewer approves it (not with `integrate`). Then Verify runs again: `publish` excuses only a clean merge of main.
-- `fix`: `SendMessage` the same developer, and say what happened. After `CHECK_FAILED`: give the check log as a file to read. After `CONFLICT` (there is no log and no command): a note that `integrate` answered `CONFLICT`. After a refused integrate: a note with the rebase command it printed. After `request.sh next`: a note with `git rebase --onto build/<id> <OLD_TIP>`.
+- `fix`: `SendMessage` the same developer, and say what happened. After `CHECK_FAILED`: give the check log as a file to read. After `CONFLICT` (there is no log and no command): a note that `integrate` answered `CONFLICT`. After a refused integrate: a note with the rebase command it printed. After `devflow finish <id> --milestone`: a note with `git rebase --onto build/<id> <OLD_TIP>`.
 - `developer-again`: when the first developer cannot be reached (an earlier session, a restart). Before you free the old worktree (`protocol.md` section 7), copy its `.build/requests/<id>/reports/T<n>.md` into `<REQ_DIR>/reports/`.
 - `review-again`: round 2, `SendMessage` the same reviewer.
 - `verify-small`: small request only, after `integrate` answered `MERGED` (again after every later merge, and after a merge of main that had a conflict): `SendMessage` the same reviewer, or launch a new `reviewer` with this text if it cannot be reached.
@@ -457,7 +457,7 @@ Safety rules:
 
 ```
 There is more for you to do on <ID>/<TASK>. The last review is <LAST_REVIEW>: if it asks for changes, fix every finding in it; do not argue one away without evidence in your report. If it approved, there are no findings to fix.
-If the note below gives a git rebase command (integrate refused your branch, or the coordinator ran request.sh next), run that command. If the note below says that integrate answered CONFLICT, or a check log is named below (integrate answered CHECK_FAILED): run git rebase build/<ID>, then fix what conflicts or what the log shows.
+If the note below gives a git rebase command (integrate refused your branch, or the coordinator started the next milestone), run that command. If the note below says that integrate answered CONFLICT, or a check log is named below (integrate answered CHECK_FAILED): run git rebase build/<ID>, then fix what conflicts or what the log shows.
 Then commit on your branch, rerun the Verify commands and pnpm check, and update your report.
 
 <NOTES>

@@ -11,7 +11,7 @@
   1. `## Summary` (at most 10 lines, plain language, the recommendation first).
   2. One section per question: the answer, then the evidence (commands run, results, links).
   3. Recommendation and the next request to run, if any.
-- The work runs without isolation (the `gate-checker` role), because it commits nothing. The request ends with `request.sh close <id> --no-pr`.
+- The work runs without isolation (the `gate-checker` role), because it commits nothing. The request ends with `devflow finish <id> --no-pr`.
 - **Repo hygiene.** Commit only what a later fake, test or reader needs: recordings a fake will replay, or a short research note under `docs/research/`. Raw evidence (logs, measurement dumps, screenshots, network captures) stays out of the repo; the findings quote the numbers.
 - Anything that needs a real account goes to Needs you with costs.
 - If the person wants the findings kept in the repo, that is a new small request for a docs-only pull request. Otherwise the request ends with the findings and is `done`.
