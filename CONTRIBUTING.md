@@ -6,7 +6,7 @@ This page is for the person who builds. You describe what you want, Claude plans
 
 - A Claude plan that includes Claude Code. Sign in once by running `claude`.
 - Docker Desktop, running, when the project uses containers or the throwaway test database, and at least 30 GB of free disk.
-- Node 24 or newer and pnpm (`corepack enable`), and git.
+- Node 24.2 or newer and pnpm (`corepack enable`), and git.
 - The GitHub CLI, signed in with `gh auth login`, so Claude can open pull requests.
 
 ## First time
@@ -42,13 +42,13 @@ Claude sizes your request:
 For something people will see, a product manager agent first writes a short spec and a designer agent the screens; you get asked only what changes the outcome. Every request ends with a pull request. Read its **Summary**, then click **Squash and merge** on GitHub.
 
 - Two requests at once on your machine: start the second in its own session with `claude --worktree <name>`.
-- Come back later: `/build resume <id>`. `/build status` shows the board.
+- Come back later: `/build resume <id>`. `/build status` shows the board; in a terminal, `bash scripts/devflow/devflow.sh status` gives the same list.
 - The pull request is out of date: `/build refresh <id>`.
 - Dropping a request: `/build abandon <id>`. It removes the branch.
 
 ## The board
 
-Everything about a request is in files on your computer, in `.build/requests/<id>/`: `board.md` (the tasks and their status), `needs-user.md` (what waits for you), the plan, reports and reviews. What is left for later is in `.build/backlog.md`. They are not in git; the pull request sums the request up. The full map is [docs/process/board.md](docs/process/board.md). More than one person building: [docs/process/several-builders.md](docs/process/several-builders.md).
+Everything about a request is in files on your computer, in `.build/requests/<id>/`: `board.md` (the tasks and their status), `needs-user.md` (what waits for you), the plan, reports and reviews. What is left for later is in `.build/backlog.md`. They are not in git; the pull request sums the request up. The full map is [docs/process/board.md](docs/process/board.md). More than one person building: [docs/process/several-builders.md](docs/process/several-builders.md). A project may also use a Linear board: [the devflow guide](scripts/devflow/README.md#connect-linear).
 
 ## How "Needs you" works
 
@@ -79,6 +79,7 @@ The real guard is on GitHub: the ruleset on `main` and its required checks (`doc
 - `.claude/agents/`: the team roles (product manager, UX designer, lead planner, developer, reviewer, gate checker, product walker).
 - `.claude/skills/`: the commands `/build`, `/dev` and `/setup-project`.
 - `scripts/team/`: the helper scripts those commands run.
+- `scripts/devflow/`: the `devflow` command line ([guide](scripts/devflow/README.md)).
 - `docs/decisions.md`: decisions that are final. `docs/architecture.md`: how the system fits together.
 
 ## Updating dependencies
@@ -86,6 +87,7 @@ The real guard is on GitHub: the ruleset on `main` and its required checks (`doc
 - **Dependabot** opens update pull requests every Monday (`.github/dependabot.yml`): all minor and patch updates together in one pull request, and one for the GitHub actions. Treat them like any other pull request: merge when green. It does not propose major package updates, because they may need code changes: ask `/build` for one when you want it.
 - **pnpm waits a day.** It refuses a package version younger than one day (`minimumReleaseAge` in `pnpm-workspace.yaml`), and re-checks this on every install. If an install fails with "does not meet the minimumReleaseAge constraint", wait a day. Only for an urgent security fix, name that version under `minimumReleaseAgeExclude` in the same file.
 - **Node and pnpm are updated by hand,** each in one pull request: Node in `.node-version` and `.github/workflows/ci.yml` (and `engines` in `package.json` for a new major); pnpm in `packageManager` in `package.json` and the `npm install -g pnpm@` line of `.github/workflows/ci.yml`.
+- **`devflow`** is updated with its own command, not by Dependabot: see [TEMPLATE.md](TEMPLATE.md#keep-devflow-up-to-date).
 
 ## Personal settings
 

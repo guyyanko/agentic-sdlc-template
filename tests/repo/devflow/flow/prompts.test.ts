@@ -524,7 +524,9 @@ describe("the real prompts", () => {
     const text = fillPrompt(real, "fix", MADE_UP);
     expect(text).toContain("if it asks for changes, fix every finding");
     expect(text).toContain("If it approved, there are no findings to fix.");
-    expect(text).toMatch(/note below gives a git rebase command[^\n]*request\.sh next/);
+    expect(text).toMatch(
+      /note below gives a git rebase command[^\n]*the coordinator started the next milestone/,
+    );
     expect(text).toMatch(
       /integrate answered CONFLICT, or a check log is named below[^\n]*git rebase build\/20260105-demo/,
     );

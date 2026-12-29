@@ -14,7 +14,7 @@
 5. Install the two plugins if you want them: [docs/process/plugins.md](docs/process/plugins.md), "Installing on a builder's computer".
 6. Type `/build define the product`.
 
-You need: Claude Code 2.1.324 or later, Node 24 or newer, pnpm (`corepack enable`), git, the GitHub CLI (`gh auth login`), and Docker if the project uses containers or the test database.
+You need: Claude Code 2.1.324 or later, Node 24.2 or newer, pnpm (`corepack enable`), git, the GitHub CLI (`gh auth login`), and Docker if the project uses containers or the test database.
 
 ## Placeholders
 
@@ -40,8 +40,15 @@ The package in `package.json` is called `project-template`; rename it to your sl
 | Several builders | Delete nothing; ignore [docs/process/several-builders.md](docs/process/several-builders.md). |
 | Large requests | Nothing to remove: `ORCHESTRATE.md` runs only when a request is large. |
 | The code graph | Ask `/build` to remove it: the role files, `.mcp.json`, the scripts and tests name it. |
-| Linear, the optional board in `devflow` | Do not make a `devflow.config.json`. Removing the whole `devflow` tool is a `/build` request, because the process docs name it. |
+| Linear, the optional board in `devflow` | Nothing to remove: it is off until there is a `devflow.config.json` ([Connect Linear](scripts/devflow/README.md#connect-linear)). Removing the whole `devflow` tool is a `/build` request, because the process docs name it. |
 | The default stack | Record another one in `docs/decisions.md` (it replaces D-4) and ask `/build` to change the tooling. |
+
+## Keep devflow up to date
+
+A new copy already holds `devflow`, but `devflow install` refuses it the first time: the copy has no
+`INSTALLED.json`, the record that tells the command which files it may replace. The one-time steps
+are in [the guide](scripts/devflow/README.md#a-project-made-from-the-template). Do them as a `/build`
+request.
 
 ## What the project still has to add
 

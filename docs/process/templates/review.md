@@ -1,4 +1,4 @@
-<!-- How to use: a reviewer writes this to .build/requests/<id>/reviews/T<n>-r<k>.md in the coordinator's checkout. Out-of-scope findings go, one line each, into .build/requests/<id>/follow-ups.md; the coordinator moves them to the backlog when the request ends. -->
+<!-- How to use: a reviewer writes this to .build/requests/<id>/reviews/T<n>-r<k>.md in the coordinator's checkout. Out-of-scope findings go into .build/requests/<id>/follow-ups.md, one line each, and each line begins with `- `: `devflow finish` moves only those to the backlog when the request ends. -->
 ## Summary
 - Verdict: **approve | request_changes**. <Branch, scope check, merge-tree result in one line.>
 - Checks (in my own detached worktree): <results>.

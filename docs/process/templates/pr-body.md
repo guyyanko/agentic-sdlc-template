@@ -1,6 +1,5 @@
-<!-- How to use: the coordinator writes this to .build/requests/<id>/pr.md and passes it to `request.sh pr --body-file`. It is the durable record of the request on GitHub, and the person reads the Summary before clicking Squash and merge. It carries what stays on this computer otherwise: the Verify and product-walk results and the review rounds. The "Request" line names the request; a milestone PR of a large request also names the milestone and its work packages. -->
 ## Summary
-<At most 6 lines, plain language: what changed for the user and why.>
+<At most 6 lines, plain language: what changed for the user and why. A milestone's pull request also names the milestone and its work packages.>
 
 ## What changed
 - <area>: <one line>

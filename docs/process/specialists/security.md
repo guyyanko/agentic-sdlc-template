@@ -1,6 +1,6 @@
 # Specialist: security reviewer
 
-**When to use:** the change touches secrets, sign-in, sessions, roles and permissions (each kind of user in the glossary), payments, personal data, file uploads, what an AI model is told or allowed to do, webhooks from outside services, or network access. Append this to the reviewer prompt, on top of the normal review.
+**When to use:** the change touches secrets, sign-in, sessions, roles and permissions (each kind of user in the glossary), payments, personal data, file uploads, what an AI model is told or allowed to do, webhooks from outside services, or network access. `devflow prompt` adds this page to the planner and reviewer prompts of a `security` request, on top of the normal review. For the pass over the whole request: `devflow prompt request-review <id> --specialist security`.
 
 ## Add-on prompt
 

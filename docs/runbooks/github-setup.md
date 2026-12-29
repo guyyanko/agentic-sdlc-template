@@ -119,6 +119,7 @@ Undo: **Disable** on the same lines.
 - Merge only when every check is green. Never merge "to fix it later".
 - A red `main` comes first: fix it before anything else is merged.
 - A pull request that waited long must be brought up to date with `main` before it can merge. Tell Claude `/build refresh <id>`.
+- When Claude merges at your request, it gives GitHub the exact commit that was checked ([protocol.md](../process/protocol.md) section 9, step 4).
 
 ## About GitHub Actions minutes
 

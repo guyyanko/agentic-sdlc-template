@@ -33,7 +33,7 @@ The suites must stop at once when `TEST_DATABASE_URL` is unset. Give them no def
 
 ## Secrets and real services
 
-- Never read `.env`. Never print a key, token, cookie or connection string. Never paste one into a commit, a log or the chat.
+- Never read `.env`. Never open, list or copy anything in `~/.config/devflow/` (the Linear key): only the `devflow` command reads the key. Never print a key, token, cookie or connection string. Never paste one into a commit, a log or the chat.
 - Tests use fakes of every outside service. **Never call a real AI model, payment provider, email or SMS service, cloud or GitHub from a test.**
 - Personal data of real people ({{TARGET_USER}} included) never goes into fixtures, logs or screenshots. Make test people up.
 
@@ -46,7 +46,7 @@ The suites must stop at once when `TEST_DATABASE_URL` is unset. Give them no def
 ## Git
 
 - Never commit on, merge into or push to `main`.
-- Only `request.sh` pushes (`new`, `integrate`, `sync`, `pr`, `push`, `claim`), and only `build/<id>` and the team claim `claim/<name>`. Agents never run `git push` themselves.
+- Only `request.sh` pushes (`new`, `integrate`, `sync`, `pr`, `push`, `claim`), and only `build/<id>` and the team claim `claim/<name>`. `devflow start`, `publish` and `finish` push only by running `request.sh`. Agents never run `git push` themselves.
 - A force push happens only inside `request.sh`, with a lease, over exactly the commit this checkout pushed or adopted. Never force-push by hand.
 - Never `git push --no-verify`, and never change `core.hooksPath`. The local push guard only catches accidents; the ruleset on GitHub (`docs/runbooks/github-setup.md`) is the real guard of `main`.
 - Never resolve a merge conflict in a database migration or its journal by hand: delete our migration and generate it again.
@@ -73,7 +73,7 @@ Agents share a scratchpad. Name your scripts uniquely. Never run a script you di
 - End-to-end stack only through `pnpm e2e` (its own compose project and ports).
 - Integration tests: `bash scripts/team/testpg.sh up`, then `export TEST_DATABASE_URL="$(bash scripts/team/testpg.sh url)"`.
 - Before any image build run `bash scripts/team/disk-check.sh` (HOLD: build nothing, say so). Remove every image and container you build.
-- Never read `.env`, never print or paste a key, token or connection string. Never call a real AI model, payment, email, cloud or GitHub service in tests. No real people's data in fixtures.
+- Never read `.env`, never print or paste a key, token or connection string. Never open, list or copy anything in `~/.config/devflow/` (the Linear key); only the `devflow` command reads the key. Never call a real AI model, payment, email, cloud or GitHub service in tests. No real people's data in fixtures.
 - Infrastructure code: format, validate and test only. Never apply, destroy or import; never change the cloud by hand.
 - Never commit on or push to `main`; never run `git push` yourself (only `request.sh` pushes); never `git add -f` anything under `.build/`.
 - Do not edit `board.md`, `needs-user.md` or the backlog; the coordinator does.

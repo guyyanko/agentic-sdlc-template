@@ -5,7 +5,7 @@
 - Only the coordinator edits `board.md`, `needs-user.md`, `request.md` and the backlog. Every other role writes only its own file.
 - `.build/` is git-ignored. It stays on this computer and is never committed.
 
-This page says what is written where and when. The mechanics of `/build`, and the full layout of the folder, are in [protocol.md](protocol.md). More than one person building at once: [several-builders.md](several-builders.md).
+This page says what is written where and when. The mechanics of `/build`, and the full layout of the folder, are in [protocol.md](protocol.md).
 
 ## 1. The levels
 
@@ -48,7 +48,7 @@ Keep the board true after each step. A board that lags is worse than none. Never
 
 | Moment | Update |
 |---|---|
-| The request starts (`devflow start`, which makes an empty `board.md`) | Write `request.md`, then `notes.md` (under `## All`: every warning all agents need, or `none`) |
+| The request starts (`devflow start`, which makes an empty `board.md` and `notes.md`) | Write `request.md`, then `notes.md` (under `## All`: every warning all agents need, or `none`) |
 | The person answers a question | `request.md`, under questions and answers |
 | The plan is ready | Fill the task table in `board.md` from the plan: every task `todo` |
 | A developer starts | The task is `dev`, with its branch |

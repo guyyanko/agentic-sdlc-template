@@ -36,10 +36,21 @@ Personally, in either of these:
 | `TEAM_CHECK_CMD` | `pnpm install --frozen-lockfile --prefer-offline && pnpm check` | The check `request.sh integrate`, `sync` and `pr` run |
 | `TEAM_LOCKFILE_CMD` | `pnpm install --lockfile-only` | What `request.sh sync` runs to rebuild the lockfile after it took `main`'s copy in a lockfile-only conflict |
 | `TEAM_ALWAYS_CHECK` | unset | `1`: never skip a check on a tree a reviewer already recorded |
-| `TEAM_DRY_RUN` | unset | `1` makes `request.sh pr` and `scripts/build-loop.sh` print the commands instead of running them |
+| `TEAM_DRY_RUN` | unset | `1` makes `request.sh` print its pushes and pull request commands instead of running them, and `scripts/build-loop.sh` print its Claude command and stop |
 | `ALLOW_MAIN_PUSH` | unset | **The first push of the repository, and emergencies only.** `ALLOW_MAIN_PUSH=1 git push …` lets one push to `main` through the git guard and prints a warning. Say why in the chat |
 | `ORCHESTRATOR_MODEL` | `opus` | Model `scripts/build-loop.sh` gives each unattended cycle |
 | `TEAM_CLAUDE_BIN` | `claude` | The Claude command `scripts/build-loop.sh` runs (tests replace it) |
+| `MAX_CYCLES` | 60 | Most cycles one run of `scripts/build-loop.sh` starts before it stops |
+| `TEAM_CHECK_ATTEMPTS` | 2 | How many times `request.sh` tries the check before it gives up |
+| `TEAM_LOCK_TIMEOUT_SEC` | 7200 | How long `request.sh` waits for another run that holds the merge lock |
+| `TEAM_POLL_SEC` | 20 | Seconds between two looks while `request.sh` or `load.sh wait-merge` waits |
+| `TEAM_WAIT_MAX_SEC` | 3600 | How long `load.sh wait-merge` waits for the load to fall before it gives up |
+| `TEAM_CODEGRAPH` | `scripts/team/codegraph.sh` | The code graph helper `request.sh` calls |
+| `TEAM_FREE_GB` | read from the machine | Fake free disk space `disk-check.sh` uses (tests) |
+| `TEAM_TESTPG_TRIES` | 60 | How many times `testpg.sh` checks that Postgres is ready before it gives up |
+| `TEAM_TESTPG_SLEEP` | 1 | Seconds between those checks |
+
+The `DEVFLOW_...` variables are in the `devflow` guide, [scripts/devflow/README.md](../../scripts/devflow/README.md).
 
 The load numbers from `load.sh` are an upper bound. The rule in `protocol.md` section 6 (at most 3 heavy agents, 2 of them developers) comes first, because the machine also runs other sessions and editors that `load.sh` cannot see.
 

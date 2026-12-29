@@ -17,7 +17,7 @@ Not set up yet. Until this section says otherwise, `pnpm dev` prints a "not set 
 
 ## start
 
-1. Check, and say plainly what is missing: Node 24 or newer (`node -v`), pnpm (`pnpm -v`; if missing: `corepack enable`), dependencies installed (`node_modules` exists; if not: `pnpm install`, which also switches on the push guard), and Docker running (`docker info`) if this project needs it.
+1. Check, and say plainly what is missing: Node 24.2 or newer (`node -v`), pnpm (`pnpm -v`; if missing: `corepack enable`), dependencies installed (`node_modules` exists; if not: `pnpm install`, which also switches on the push guard), and Docker running (`docker info`) if this project needs it.
 2. If the project has an example environment file and there is no `.env`, copy the example to `.env` (every value in an example is a local default, not a secret). Never print or read an existing `.env`.
 3. If a port this project needs is busy with something that is not this project's own, say which, and offer another port. Never stop the other thing.
 4. Start it as "This project's way to run" says, in the background, and wait until its health check answers.

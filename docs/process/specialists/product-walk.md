@@ -1,6 +1,6 @@
 # Specialist: product walk
 
-**When to use:** the request changes something a person sees (a screen, copy, a flow, an email). Run it after Verify. The `product-walker` role does it, with this as its prompt add-on.
+**When to use:** the request changes something a person sees (a screen, copy, a flow, an email). Run it after Verify. `devflow prompt walk <id>` makes the prompt of the `product-walker` who does it, and that prompt names this page.
 
 ## Add-on prompt
 

@@ -13,7 +13,7 @@ What the person typed: `$ARGUMENTS`.
 
 1. Make sure this is a copy meant to become a project: `TEMPLATE.md` is in the folder. If the person seems to be in the template itself (the folder they keep for copying), say so and ask before changing anything.
 2. Find what is still empty: `grep -rnE '\{\{[A-Z_]+\}\}' . --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.build --exclude-dir=setup-project --exclude=TEMPLATE.md`. Read `TEMPLATE.md` for what each placeholder means.
-3. Check the tools: `node -v` (24 or newer), `pnpm -v` (if missing: `corepack enable`), `git --version`. Say what is missing.
+3. Check the tools: `node -v` (24.2 or newer), `pnpm -v` (if missing: `corepack enable`), `git --version`. Say what is missing.
 
 ## 2. Ask
 
@@ -53,4 +53,4 @@ Offer the steps of `docs/runbooks/github-setup.md`. They are the person's clicks
 
 ## 6. Report
 
-In plain words, at most 12 lines: what you filled in, the result of `pnpm check`, what the person still has to do, and what to type next: `/build define the product`.
+In plain words, at most 12 lines: what you filled in, the result of `pnpm check`, what the person still has to do, and what to type next: `/build define the product`. Say once that a Linear board is optional and can be connected later, with the guide `scripts/devflow/README.md`. Never ask for a key.

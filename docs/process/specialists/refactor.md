@@ -1,6 +1,6 @@
 # Specialist: refactor
 
-**When to use:** the request changes how the code is built without changing what it does. Append this to the lead planner prompt and to every reviewer prompt of the request.
+**When to use:** the request changes how the code is built without changing what it does. `devflow prompt` adds this page to the planner and reviewer prompts of a `refactor` request.
 
 ## Planner add-on
 

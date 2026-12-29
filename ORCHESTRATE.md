@@ -97,7 +97,7 @@ A task whose brief's `**Skills:**` line names `unslop:unslop` gets the UNSLOP pa
    - **Passes:** note it in the gate table of `board.md`, and tell the person in three lines what now works and what is next.
 3. **The milestone's pull request.**
    1. Write `pr.md` from `docs/process/templates/pr-body.md`, from the gate result, the `verify-WP-<w>.md` Summaries and `walk.md`; its last line is `Request: <id>`. Then `devflow publish <id> --title "<conventional title>" --milestone M<n>`. It opens only for the gate's `Commit:`; only a clean merge of main may follow it (a resolved conflict: gate again).
-   2. Needs you: "Open the PR link, wait for green checks, read the Summary, click **Squash and merge**." Never merge it yourself, and never touch `main`. In loop mode stop here; the status is `pr_open`.
+   2. Needs you: "Open the PR link, wait for green checks, read the Summary, click **Squash and merge**." Never merge it yourself unless the person asks in this session ([protocol.md](docs/process/protocol.md) section 9, step 4), and never touch `main`. In loop mode stop here; the status is `pr_open`.
    3. When it has merged (the person says so, or `gh pr view build/<id> --json state` shows `MERGED`):
       - not the last milestone: `devflow finish <id> --milestone` (it restarts `build/<id>` from the new `origin/main`, prints `OLD_TIP=` and moves the follow-ups to `.build/backlog.md`);
       - the last milestone: §7 instead.
@@ -110,5 +110,4 @@ The cases and the steps: [protocol.md](docs/process/protocol.md) section 11. A w
 
 When the last milestone's PR is merged:
 1. `devflow finish <id>` (not `--milestone`).
-2. It moves the remaining lines of `follow-ups.md` to `.build/backlog.md`, naming the request.
-3. Tell the person in plain words that it is finished, and how to open it.
+2. Tell the person in plain words that it is finished, and how to open it.

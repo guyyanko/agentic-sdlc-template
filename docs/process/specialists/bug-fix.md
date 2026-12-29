@@ -1,6 +1,6 @@
 # Specialist: bug fix
 
-**When to use:** the request fixes something that is broken. Append the planner part to the lead planner prompt (or use it when the coordinator writes the task for a small request), and the reviewer part to the reviewer prompt.
+**When to use:** the request fixes something that is broken. `devflow prompt` adds this page to the planner, developer and reviewer prompts of a `bug-fix` request. The coordinator uses the planner part when it writes the brief of a small request.
 
 ## Planner and developer add-on
 
