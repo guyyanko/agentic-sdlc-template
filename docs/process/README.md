@@ -1,12 +1,12 @@
 # How we build: the method on one page
 
-This is the way of working: you say what you want, a team of agents plans it, builds it on its own branch and hands you a pull request. The big picture and the detail of each request are local files.
+This is the way of working: you say what you want, a team of agents plans it, builds it on its own branch and hands you a pull request.
 
 ## What `/build` does
 
 You type `/build` and say what you want, in plain words (the flow is below). Before anything is built, `/build define the product` has the whole product written down.
 
-The main Claude session, the coordinator, is the only one that hands out work. The big picture and the detail are local files; what is final is in Git ([board.md](board.md)). More than one person building at once: [several-builders.md](several-builders.md).
+The main Claude session, the coordinator, is the only one that hands out work. What is written where: [board.md](board.md).
 
 ## Sizes and triage
 
@@ -71,7 +71,7 @@ What each does: its file in `.claude/agents/`.
 7. **Needs you.** You click **Squash and merge**. `/build` never merges a PR unless you say so in that session.
 8. **Close.** `devflow finish` removes the branch, releases any claim and keeps the follow-ups. Large requests: `--milestone` between milestones.
 
-How the commands are run: [protocol.md](protocol.md) section 9.
+How the commands are run: [protocol.md](protocol.md) section 9. All of `devflow`, and Linear (optional): [its guide](../../scripts/devflow/README.md).
 
 ## From merge to deploy
 

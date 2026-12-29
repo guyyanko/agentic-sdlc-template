@@ -41,7 +41,7 @@ Working with several people: `docs/process/several-builders.md`.
 
 ## 4. Create the branch and the folder
 
-`devflow start <slug> --kind <kind> --size <size>`; for a Linear issue add `--issue ACME-14 --area <a,b>`, which claims it first. It makes the id from today's date and your slug, checks out the new `build/<id>` (pushed when there is a remote), makes the request folder with an empty `board.md`, and prints the folder and `OK <id> started on build/<id>`. `REFUSED <why>` means no request was made: fix the cause (for example a dirty checkout, or a request open in this checkout) or pick another slug. `FAILED` says what was done already and how to go on.
+`devflow start <slug> --kind <kind> --size <size>`; for a Linear issue add `--issue ACME-14 --area <a,b>`, which claims it first. It makes the id from today's date and your slug, checks out the new `build/<id>` (pushed when there is a remote), makes the request folder with an empty `board.md` and `notes.md`, and prints the folder and `OK <id> started on build/<id>`. `REFUSED <why>` means no request was made: fix the cause (for example a dirty checkout, or a request open in this checkout) or pick another slug. `FAILED` says what was done already and how to go on.
 
 Then write `request.md` from `docs/process/templates/request.md` (the words as typed, kind, size, questions and answers, assumptions) and fill `board.md` as `docs/process/board.md` section 4 shows it (the other files: its section 2).
 
@@ -81,7 +81,7 @@ When an agent reports "unslop not installed" (or any plugin missing): add one ne
 2. `devflow publish <id> --check`, then `devflow publish <id> --title "<type(scope): title>"` (large: `--milestone M<n>` on both). It lists all that is not ready (the checks: `protocol.md` section 9). Only the commit in the Verify or gate `Commit:` line is published (or clean merges of main on it). Then it merges a newer `main` in and opens or updates the pull request.
 3. `FAILED CONFLICT`: it lists the files; resolve as `protocol.md` section 8 says, then Verify again and run it again. No remote: say the branch is local only and add a needs-you item. `SHARED` notes: tell the person which files another request changes too (whoever merges second merges over them).
 4. Tell the person the link, then: "Wait for the checks to turn green, read the Summary, then click **Squash and merge**. If GitHub says the branch is out of date, tell me: refresh <id>."
-5. Never merge a pull request yourself unless the person asks in this session. Never push to or merge into `main`.
+5. Never merge a pull request yourself unless the person asks in this session; then only with the command in `protocol.md` section 9, step 4. Never push to or merge into `main`.
 6. When they say it is merged: `devflow finish <id>` (large, between milestones: `devflow finish <id> --milestone`). It closes the request, moves the follow-ups to `.build/backlog.md` and sets the Linear issue to Done. Its `CODEGRAPH_CALLS=` line says how often the code map was used: mention a zero to the person, because it means the agents searched by hand.
 
 ## 10. Context and budget
