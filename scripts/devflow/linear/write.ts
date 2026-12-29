@@ -253,6 +253,10 @@ export async function lookAtBlocker(client: LinearClient, ref: string): Promise<
   notArchived(blocker);
 }
 
+/**
+ * One change. Linear's schema lets the record be null with `success` true: the change is made, so
+ * it is given as a record with nothing in it, and is never sent again.
+ */
 async function mutate(
   client: LinearClient,
   doc: string,
@@ -263,7 +267,7 @@ async function mutate(
   const answer = await client.mutate<Record<string, Record<string, unknown>>>(doc, vars);
   const payload = answer[field];
   if (payload?.success !== true) throw new LinearError("rejected", "Linear did not do it");
-  return payload[record] as object;
+  return (payload[record] ?? {}) as object;
 }
 
 const first = async (client: LinearClient, doc: string, field: string, id: unknown) => {
@@ -647,7 +651,12 @@ const OPERATIONS: Record<WriteOp, Operation> = {
         sortOrder: await nextOrder(client, w.input.teamId),
         preserveSortOrderOnCreate: true,
       };
-      return () => mutate(client, gql.ISSUE_CREATE, { input }, "issueCreate", "issue");
+      return async () => {
+        const made = await mutate(client, gql.ISSUE_CREATE, { input }, "issueCreate", "issue");
+        if ("identifier" in made) return made;
+        // Without the record, one look by the id gives the number. The issue is made either way.
+        return (await findIssue(client, w).catch(() => null)) ?? made;
+      };
     },
   },
   issueUpdate: {
@@ -879,9 +888,9 @@ export async function updateNow(
         { id, input },
         "issueUpdate",
         "issue",
-      )) as { identifier: string };
+      )) as { identifier?: string };
       await recordText(ctx, { base, appended }, issue);
-      return issue;
+      return { identifier: issue.identifier ?? ref };
     } catch (error) {
       if (!(error instanceof LinearError)) throw error;
       // Refused, or the answer was lost: one look says what is true. It is never sent again.
