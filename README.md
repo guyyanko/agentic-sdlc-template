@@ -115,7 +115,7 @@ Claude  The pull request is ready.
 
 ## Start a project
 
-You need [Claude Code](https://code.claude.com/docs), Node 24 or newer, pnpm, git and the GitHub CLI. Some projects also need Docker.
+You need [Claude Code](https://code.claude.com/docs), Node 24.2 or newer, pnpm, git and the GitHub CLI. Some projects also need Docker.
 
 1. Click **Use this template** on GitHub, then clone your new repo.
 2. Open a terminal in it and type `claude --model opus`.
@@ -134,6 +134,20 @@ You need [Claude Code](https://code.claude.com/docs), Node 24 or newer, pnpm, gi
 | `/build resume <id>` | Continues a request in a new session |
 | `/dev` | Runs the app on your computer, once your project has one |
 
+## devflow
+
+`devflow` is a small command line in `scripts/devflow/` that takes a request from its branch to its
+close. It can also keep a Linear board for agents, but Linear is optional.
+
+```bash
+bash scripts/devflow/devflow.sh look      # can a request start here?
+bash scripts/devflow/devflow.sh status    # what is open, and what waits for you
+bash scripts/devflow/devflow.sh --help    # every command
+```
+
+`/build` runs it for you. Read [the guide](scripts/devflow/README.md), or
+[how to keep your copy up to date](TEMPLATE.md#keep-devflow-up-to-date).
+
 ## The workspace
 
 | Path | What is there |
@@ -145,7 +159,7 @@ You need [Claude Code](https://code.claude.com/docs), Node 24 or newer, pnpm, gi
 | `docs/process/` | The method in full, the safety rules and the document templates |
 | `docs/product/`, `docs/design/` | Starting pages for your project to fill in |
 | `scripts/team/` | Branches, merging, machine load and the code map |
-| `scripts/devflow/` | `devflow`: the method uses its lifecycle commands; Linear, its board for agents, is optional |
+| `scripts/devflow/` | `devflow`: starts, publishes and closes requests; can also keep a Linear board, if you want one |
 | `ORCHESTRATE.md` | How large requests run |
 | `tests/repo/` | Tests that keep this kit working |
 
@@ -180,6 +194,7 @@ These settings catch accidents. They are not a security boundary, so read a pull
 - [How tasks are tracked](docs/process/board.md)
 - [Safety rules](docs/process/safety.md)
 - [Lessons learned](docs/process/lessons.md)
+- [The devflow guide](scripts/devflow/README.md)
 - [Working on this repo](CONTRIBUTING.md)
 
 ## License

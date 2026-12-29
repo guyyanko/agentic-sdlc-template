@@ -1,21 +1,53 @@
 # devflow: a request from start to finish, and a Linear board for agents
 
-A small command line with short answers. It needs Node 24.2 or newer. The lifecycle commands are
-part of the method it comes from (`/build` uses them). Linear is optional: without a
-`devflow.config.json` there is no board, and those commands work from local files.
+A small command line with short answers. It takes a request from start to finish: a branch, a
+pull request, the close. It can also keep a Linear board for agents. Linear is optional: without a
+`devflow.config.json` there is no board, and the request commands work from local files.
+
+Run every command as `bash scripts/devflow/devflow.sh <command>`. `--help` on any command shows its
+options.
+
+It needs:
+
+- Node 24.2 or newer, and git.
+- The project's `scripts/team/request.sh`, which does the git work. A project made from the
+  template has it.
+- For `publish` and `finish`: the GitHub CLI, signed in (`gh auth login`), and the project on GitHub.
+
+## First steps, without Linear
+
+There is nothing to set up. In a project made from the template, `/build` runs these for you.
+
+1. `bash scripts/devflow/devflow.sh look` says whether a request can start here.
+2. `bash scripts/devflow/devflow.sh start sign-in --kind feat --size small` makes the branch
+   `build/<today>-sign-in`, its folder under `.build/requests/`, an empty board and `notes.md`. The
+   answer names the request: today's date and your word, such as `20260105-sign-in`.
+3. `bash scripts/devflow/devflow.sh status` shows the open requests and what waits for you.
+4. Build the change on that branch.
+5. `bash scripts/devflow/devflow.sh publish 20260105-sign-in --check` lists all that is not ready,
+   such as no merged task, no check result or no text for the pull request. The full list is in
+   [protocol.md](../../docs/process/protocol.md) section 9. When nothing is left, run it again with
+   `--title "feat(web): add sign-in"` in place of `--check`: it opens the pull request.
+6. Merge the pull request on GitHub, then `bash scripts/devflow/devflow.sh finish 20260105-sign-in`.
 
 ## A request from start to finish
 
-The five commands drive `scripts/team/request.sh`, so they need it. Settings are needed only for
-Linear. `status` reads local files only.
+`look`, `start`, `publish` and `finish` run `scripts/team/request.sh`. `status` reads local files
+only. Settings are needed only for Linear.
 
 | What it does | Example |
 |---|---|
 | Can a request start here? With an id: which files another request changes too | `look` |
 | New branch, request folder and empty board; `--issue` claims the issue first | `start sign-in --kind feat --size small --issue ACME-14 --area web` |
 | Open requests, their tasks, what waits for you, the newest backlog lines | `status` |
+| Write an agent's whole instruction, [below](#prompts-and-sections) | `prompt developer 20260105-sign-in T3` |
+| Print one section of a file, [below](#prompts-and-sections) | `read 20260105-sign-in/T3` |
 | List all that is not ready, else open or update the pull request | `publish 20260105-sign-in --title "feat(web): add sign-in"` |
 | After the merge: close, move follow-ups to the backlog, set the issue to Done | `finish 20260105-sign-in` |
+
+`start --issue` needs `--area` and [Linear](#connect-linear). If a start fails after the claim, the
+issue stays yours: fix the cause and run the same command with `--again` added
+(`start --again` goes on with your own claim).
 
 `publish --check` only checks; a large request adds `--milestone M1`. `finish` also takes
 `--milestone`, `--abandon`, `--no-pr` or `--handover`, and lists task branches left over. With a
@@ -51,41 +83,117 @@ list. Agents' text is marked as data, keys hidden, cut at 80 lines. A document's
 cut (over 12000 characters it is refused). It refuses other places, links that lead out, `.env` and
 key files, a section that is not there, and a task with two rows when it needs the board.
 
+## Connect Linear
+
+Do these once, in the project, in this order.
+
+1. Copy the example settings and fill them in:
+   `cp scripts/devflow/devflow.config.example.json devflow.config.json`, at the top of the project.
+   [Settings](#settings) says what each part is for.
+2. Make a personal API key in Linear's settings yourself. Save it as one line in
+   `~/.config/devflow/linear.key` (make the folder first) and run `chmod 600` on that file. It must
+   lie outside every git repository. Never paste it into a chat, and never commit it.
+3. Run `bash scripts/devflow/devflow.sh check`. The first time it answers
+   `REFUSED this key is user <id>: add it to ...`.
+4. Put that id under `me`, in `~/.config/devflow/settings.json`: `{"me": ["<user id>"]}`. "Me" is the
+   Linear user ids that are you; you may have two accounts.
+5. Run `check` again. `OK` means the key, the workspace, you, the team and the states fit. Notes
+   about labels that are not found are dealt with next. A state that is not found is refused: fix
+   its name in the settings, or make it in Linear.
+6. Run `linear setup --check`, which lists what is missing, then `linear setup`, which makes the
+   missing labels. It never renames or removes. Missing states and label groups are made by hand in
+   Linear, and a retired label is restored there.
+7. Commit `devflow.config.json`. Never put a key in it.
+
+Each person who works on the project does steps 2 to 5 for themselves.
+
+## Settings
+
+`devflow.config.json`, at the top of the project, is read and checked as a whole. A field that is not
+known is refused, and so is any field for a key or an address. The example file has every field.
+
+| Field | What it is for | Required | Default |
+|---|---|---|---|
+| `version` | The form of the file; it is `1` | yes | |
+| `name` | The folder of the local copy and queue: small letters, digits and dashes, at most 41 | yes | |
+| `linear.team` | The team's key in Linear, such as `ACME` | yes | |
+| `linear.workspace` | The word after `linear.app/` in Linear's address | for any change: without it, or with a key of another workspace, every change is refused | |
+| `linear.states` | Linear's names for `backlog`, `todo`, `inProgress`, `inReview`, `done` | all five | |
+| `linear.labels.types` | Labels for `request`, `workPackage`, `needsYou`, `task` (`Name` or `Group/Name`) | all but `task` | `task`: `task` |
+| `linear.labels.kinds` | Your words for `--kind` and their labels | no | `feat`, `bug-fix` |
+| `linear.labels.sizes` | The same for `--size` | no | `small`, `medium`, `large` |
+| `linear.labels.areas` | The same for `--area`; `claim` needs at least one | no | none |
+| `linear.projects.ignore` | Projects that `linear next` leaves out | no | none |
+| `linear.projects.requiredFor` | Types of issue that `linear new` refuses without a project | no | `workPackage` |
+| `linear.sections` | The names of the main `##` parts of a description, so that `linear show` gives such a part whole | no | `Spec`, `Design`, `Plan`, `Handoff` |
+| `limits.outputChars`, `limits.outputLines` | A longer answer goes to a file | no | 4000, 80 |
+| `limits.listItems` | Most lines in a list | no | 30 |
+| `limits.fileBytes` | Largest file that is sent to Linear | no | 200000 |
+| `limits.maxWaitSec` | Longest wait that Linear asks for which devflow sits out | no | 20 |
+| `limits.fullRefreshHours` | How often the local copy is read whole again | no | 24 |
+| `folders.out` | Where long answers are written, inside the project; not in `.git`, `.claude`, `.githooks`, `.github` or `scripts/devflow` | no | `.build/devflow` |
+
+A kind or size you list replaces the default list. `devflow start --kind` knows seven kinds (`feat`,
+`bug-fix`, `refactor`, `security`, `infra-deploy`, `spike`, `chore`), so `start --issue` with a kind
+that `linear.labels.kinds` lacks is refused. List the kinds you use.
+
+## Environment variables
+
+All are optional.
+
+| Variable | What it does |
+|---|---|
+| `DEVFLOW_LINEAR_KEY` | The key itself; it goes before the file. The file is the better place for it, and it never goes into a committed file |
+| `DEVFLOW_LINEAR_KEY_FILE` | Another key file, under the same rules |
+| `DEVFLOW_ME` | Your user ids, commas between, instead of `settings.json` |
+| `DEVFLOW_STATE_DIR` | Another folder for the local copy and queue, outside the project (default `~/.local/state/devflow`) |
+| `DEVFLOW_TIMEOUT_MS` | How long to wait for Linear (default 20000) |
+| `DEVFLOW_FILE_ROOTS` | More folders that text for Linear may be read from, as full paths with `:` between |
+| `DEVFLOW_LINEAR_URL` | For tests only: a fake Linear on this computer |
+
+`XDG_CONFIG_HOME` (for `~/.config`) and `XDG_STATE_HOME` (for `~/.local/state`) are followed when they
+hold a full path.
+
 ## Install and update
 
-From a checkout that holds devflow, give the top folder of the project's git checkout:
+A project made from the template has the tool already: see
+[below](#a-project-made-from-the-template). For any other project, from a checkout that holds
+devflow, give the top folder of the project's git checkout:
 
     bash scripts/devflow/devflow.sh install ../acme-app
 
-It copies the tool into `scripts/devflow`. Then copy `devflow.config.example.json` to
-`devflow.config.json` at the top of the project, fill it in and commit both. Run the same command
-again to update. It never touches `devflow.config.json`. A file in the copy that was changed by
-hand stops the update, with its name; put the file back (git has it) and run it again.
+It copies the tool into `scripts/devflow`. For Linear, [connect it](#connect-linear). Commit the
+folder. Run the same command from a newer checkout to update. It never touches
+`devflow.config.json`.
+
+It also writes `INSTALLED.json` and `package.json` into that folder: commit them, and do not edit or
+format them (a reformatted `package.json` stops the next update). A file in the copy that was changed by hand stops the update, with its name; put the
+file back (git has it) and run it again. The version is in the file `VERSION`; no option prints it.
 
 It is a copy because Node does not run TypeScript inside `node_modules`, and committed files are
 there in every git worktree with no install step. A project's own type check, linter or formatter
 may need `scripts/devflow` left out; a type check that keeps it needs `allowImportingTsExtensions`.
 
-## Settings
+### A project made from the template
 
-`devflow.config.json` names the team, the workspace, the states, the labels (`Name` or `Group/Name`),
-the projects to ignore and some limits, never a key or an address. `linear.workspace` is the word
-after `linear.app/` in Linear's address; every change is refused without it, or with a key of another
-workspace. `folders.out` cannot lie in `.git`, `.claude`, `.githooks`, `.github` or `scripts/devflow`.
+It has `scripts/devflow`, but no `INSTALLED.json`, so the first `install` is refused: the command
+will not write over a folder it did not make. Do this once, as a `/build` request of that project:
 
-## Your key, and "me"
+1. Remove the folder `scripts/devflow`: `git rm -r -q scripts/devflow`.
+2. From a newer checkout of the template, run `install` on your project's folder (above).
+3. Replace your `tests/repo/devflow` with the one of that same checkout: those tests belong to that
+   version.
+4. `install` copies neither `docs/process/` nor `.claude/skills/build/`. Look at what changed there,
+   and in `scripts/team/` and `biome.json`, and take over what you need. If the lint complains about
+   `scripts/devflow/package.json`, leave that file out in `biome.json`; do not reformat it.
+5. Run `pnpm check`, then commit.
 
-Make a personal API key in Linear's settings yourself. Save it as one line in
-`~/.config/devflow/linear.key` and run `chmod 600` on that file. It must lie outside every git
-repository. Never paste it into a chat.
-
-"Me" is the Linear user ids that are you (you may have two accounts). Put them in
-`~/.config/devflow/settings.json` as `{"me": ["<user id>"]}`. `devflow check` prints your id.
+After that, one command updates the tool. The tests still come along by hand each time (step 3).
 
 ## Commands
 
-Run all commands as `bash scripts/devflow/devflow.sh <command>`; `--help` on any one shows its
-options. Text that is sent to Linear always comes from a file.
+These are the Linear commands, apart from `check`. Text that is sent to Linear always comes from a
+file.
 
 | Command | Example |
 |---|---|
@@ -126,8 +234,7 @@ agents apart that send the same file.
 A saved file ends with a line end, so a line added with `echo >>` stands on its own. When the file
 is sent back and Linear's text had no line end, the last one is not sent.
 
-`setup` only adds labels. It never renames or removes. Missing states and label groups are made by
-hand in Linear, and a retired label is restored there. `--check` makes nothing, but like every
+`setup` is step 6 of [Connect Linear](#connect-linear). `--check` makes nothing, but like every
 command that asks Linear, `setup` first sends the changes that wait in the queue.
 
 ## Answers
