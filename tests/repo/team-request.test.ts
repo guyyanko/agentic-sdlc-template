@@ -1213,15 +1213,370 @@ describe.concurrent("request.sh: a failed check loses no work", () => {
     },
   );
 
-  it("pr --commit keeps an uncommitted edit and still takes its merge back", async () => {
-    const w = await withTask();
-    await w.pushMain({ "m.txt": "main\n" });
-    const head = await w.head();
-    const r = await run(w, "pr --commit", failing("echo edited > README.md"));
-    expect(await w.head()).toBe(head);
-    expect(readFileSync(join(w.repo, "README.md"), "utf8")).toBe("edited\n");
-    expect(r.err).not.toContain("left as it is");
+  it.each(["pr", "pr --commit", "sync"])(
+    "%s keeps an uncommitted edit and still takes its merge back",
+    async (how) => {
+      const w = await withTask();
+      await w.pushMain({ "m.txt": "main\n" });
+      const head = await w.head();
+      const r = await run(w, how, failing("echo edited > README.md"));
+      expect(await w.head()).toBe(head);
+      expect(readFileSync(join(w.repo, "README.md"), "utf8")).toBe("edited\n");
+      expect(r.err).not.toContain("left as it is");
+    },
+  );
+
+  it.each(["pr", "pr --commit", "sync"])(
+    "%s leaves the merge when the edit is in a file it brought in, and says so",
+    async (how) => {
+      const w = await withTask();
+      const mainSha = await w.pushMain({ "m.txt": "main\n" });
+      const r = await run(w, how, failing("echo edited > m.txt"));
+      expect(await w.git(w.repo, "rev-parse", "HEAD^2")).toBe(mainSha);
+      expect(readFileSync(join(w.repo, "m.txt"), "utf8")).toBe("edited\n");
+      expect(r.err).toContain("left as it is");
+    },
+  );
+});
+
+describe.concurrent("request.sh integrate: undoing a failed merge loses no work", () => {
+  const TITLE = "feat(web): add a";
+  const integrate = (w: World, env: Record<string, string> = {}, task = "T1", br = "task-a") =>
+    w.req(["integrate", ID, task, br, TITLE, "--keep"], w.repo, env);
+  const failing = (before: string) => ({
+    TEAM_CHECK_CMD: `${before}; false`,
+    TEAM_CHECK_ATTEMPTS: "1",
   });
+  const commitFile = (file: string) =>
+    `echo other > ${file} && git add ${file} && git commit -qm 'feat: meanwhile'`;
+  const readme = (w: World) => readFileSync(join(w.repo, "README.md"), "utf8");
+  const resets = (w: World) =>
+    readFileSync(join(w.repo, ".build", "requests", ID, "resets"), "utf8").trim();
+  const rebasing = (w: World) =>
+    existsSync(join(w.repo, ".git", "rebase-merge")) ||
+    existsSync(join(w.repo, ".git", "rebase-apply"));
+  const answered = (w: World, r: Ran) => {
+    expect(r.code).toBe(1);
+    expect(r.out, r.err).toContain(
+      `RESULT ${ID}/T1 CHECK_FAILED ${join(w.repo, ".build", "requests", ID, "logs", "integrate-T1.log")}`,
+    );
+  };
+  const ready = async () => {
+    const w = await started();
+    await w.taskBranch("task-a", "a.txt");
+    return { w, pre: await w.head(), origin: await w.remoteSha(BR) };
+  };
+
+  it("takes out only its own commit from under one made during the check", async () => {
+    const { w, pre, origin } = await ready();
+    // Settings that would make a plain rebase move other branches too.
+    await w.git(w.repo, "config", "rebase.updateRefs", "true");
+    const r = await integrate(w, failing(`${commitFile("n.txt")} && git branch mark`));
+    answered(w, r);
+    expect(await w.git(w.repo, "log", "-1", "--format=%s")).toBe("feat: meanwhile");
+    expect(await w.git(w.repo, "rev-parse", "HEAD^")).toBe(pre);
+    expect(existsSync(join(w.repo, "n.txt"))).toBe(true);
+    expect(existsSync(join(w.repo, "a.txt"))).toBe(false);
+    expect(await w.git(w.repo, "rev-parse", "mark^")).toBe(resets(w));
+    expect(await w.remoteSha(BR)).toBe(origin);
+    expect(r.err).not.toContain("still on");
+    expect((await integrate(w)).out).toContain("MERGED");
+  });
+
+  it.each([
+    ["a commit that changes the task's own file", commitFile("a.txt"), "hello\n"],
+    ["a commit and an edit", `${commitFile("n.txt")} && echo edited > README.md`, "edited\n"],
+    [
+      "a merge commit",
+      "git switch -qc side && git commit -q --allow-empty -m side && git switch -q - && git merge -q --no-ff -m 'feat: meanwhile' side",
+      "hello\n",
+    ],
+  ])("changes nothing and says what to do after %s", async (_, during, content) => {
+    const { w, pre, origin } = await ready();
+    await w.git(w.repo, "config", "rebase.autoStash", "true");
+    const r = await integrate(w, failing(during));
+    answered(w, r);
+    const sha = resets(w);
+    expect(await w.git(w.repo, "log", "-1", "--format=%s")).toBe("feat: meanwhile");
+    expect(await w.git(w.repo, "rev-parse", "HEAD^")).toBe(sha);
+    expect(readme(w)).toBe(content);
+    expect(rebasing(w)).toBe(false);
+    expect(await w.branchNow()).toBe(BR);
+    expect(await w.remoteSha(BR)).toBe(origin);
+    expect(r.err).toContain(`${sha} is still on ${BR}`);
+    expect(r.err).toContain("nothing was thrown away");
+    expect(r.err).toContain(`git rebase --onto ${pre} ${sha}`);
+  });
+
+  it("does not take a merge it left for the reset trap, and its command keeps only the other commit", async () => {
+    const { w, pre } = await ready();
+    const r = await integrate(w, failing(`${commitFile("n.txt")} && echo edited > README.md`));
+    answered(w, r);
+    await w.git(w.repo, "checkout", "-q", "--", "README.md");
+    await w.taskBranch("task-b", "b.txt");
+    const next = await integrate(w, {}, "T2", "task-b");
+    expect(next.out, next.err).toContain("MERGED");
+    const command = r.err.match(/git rebase --onto [0-9a-f]{40} [0-9a-f]{40}/)?.[0] ?? "";
+    expect(command).not.toBe("");
+    await w.git(w.repo, ...command.split(" ").slice(1));
+    expect(await w.git(w.repo, "log", "--format=%s", `${pre}..HEAD`)).toBe(
+      `${TITLE} [T2]\nfeat: meanwhile`,
+    );
+    expect(existsSync(join(w.repo, "a.txt"))).toBe(false);
+  });
+
+  it("moves no branch that the check switched to", async () => {
+    const { w } = await ready();
+    const r = await integrate(w, failing("git switch -q -c other"));
+    answered(w, r);
+    const sha = resets(w);
+    expect(await w.branchNow()).toBe("other");
+    expect(await w.head()).toBe(sha);
+    expect(await w.git(w.repo, "rev-parse", BR)).toBe(sha);
+    expect(r.err).toContain(`${sha} is still on ${BR}`);
+  });
+
+  it("does not bring anything back when the check took the merge off the branch", async () => {
+    const w = await withTask();
+    const first = await w.git(w.repo, "rev-parse", "HEAD~1");
+    await w.taskBranch("task-b", "b.txt");
+    const r = await integrate(w, failing("git reset -q --hard HEAD~2"), "T2", "task-b");
+    expect(r.out, r.err).toContain("CHECK_FAILED");
+    expect(await w.head()).toBe(first);
+    expect(r.err).toContain(`no longer has ${resets(w)}`);
+    expect(r.err).not.toContain("git rebase");
+  });
+
+  it("keeps a commit made between the merge and its own commit", async () => {
+    const { w, pre } = await ready();
+    const env = await wrapper(w, "git", [
+      `[ "$1" = commit ] && once sh -c '"$0" update-ref HEAD "$("$0" commit-tree -p HEAD -m "feat: meanwhile" "HEAD^{tree}")"' "$REAL"`,
+    ]);
+    const r = await integrate(w, { ...env, ...failing("true") });
+    answered(w, r);
+    expect(await w.git(w.repo, "log", "--format=%s", `${pre}..HEAD`)).toBe("feat: meanwhile");
+  });
+
+  it("keeps an uncommitted edit and still takes its merge back", async () => {
+    const { w, pre } = await ready();
+    const r = await integrate(w, failing("echo edited > README.md"));
+    answered(w, r);
+    expect(await w.head()).toBe(pre);
+    expect(readme(w)).toBe("edited\n");
+    expect(existsSync(join(w.repo, "a.txt"))).toBe(false);
+    expect(r.err).not.toContain("still on");
+  });
+
+  it.each([
+    ["an edit was made", "echo edited > README.md"],
+    ["another branch was taken", '"$0" switch -q -c other'],
+  ])("looks again after the wait for the machine: %s", async (_, change) => {
+    const { w, pre } = await ready();
+    // The listing of the commits is the last git call before the wait.
+    const env = await wrapper(w, "git", [
+      `[ "$1 $2" = "log --oneline" ] && once sh -c '${change}' "$REAL"`,
+    ]);
+    const r = await integrate(w, env);
+    expect(r.out, r.err).toContain(`RESULT ${ID}/T1 REFUSED dirty`);
+    expect(await w.head()).toBe(pre);
+    expect(existsSync(join(w.repo, "a.txt"))).toBe(false);
+    if (change.startsWith("echo")) expect(readme(w)).toBe("edited\n");
+  });
+
+  /** An edit in README.md made right before the squash merge, after every look at the checkout. */
+  const editBeforeSquash = (w: World) =>
+    wrapper(w, "git", [`[ "$1 $2" = "merge --squash" ] && once sh -c 'echo edited > README.md'`]);
+  const hook = (w: World, body: string) => {
+    const file = join(w.repo, ".git", "hooks", "pre-commit");
+    writeFileSync(file, `#!/bin/sh\n${body}\nexit 1\n`);
+    chmodSync(file, 0o755);
+  };
+
+  it.each(["CONFLICT", "NOTHING", "COMMIT_FAILED"])(
+    "keeps an edit in another file when the answer is %s",
+    async (word) => {
+      const w = await withTask();
+      // NOTHING: the same content again. CONFLICT: both sides change a.txt.
+      if (word === "COMMIT_FAILED") await w.taskBranch("task-b", "b.txt");
+      else await w.taskBranch("task-b", "a.txt", word === "NOTHING" ? "same\n" : "theirs\n");
+      if (word === "NOTHING") await w.commit(w.repo, { "a.txt": "same\n" });
+      if (word === "CONFLICT") await w.commit(w.repo, { "a.txt": "ours\n" });
+      if (word === "COMMIT_FAILED") hook(w, ":");
+      const head = await w.head();
+      const r = await integrate(w, await editBeforeSquash(w), "T2", "task-b");
+      expect(r.out, r.err).toContain(`RESULT ${ID}/T2 ${word}`);
+      expect(await w.head()).toBe(head);
+      expect(readme(w)).toBe("edited\n");
+      expect(await w.git(w.repo, "status", "--porcelain")).toBe("M README.md");
+    },
+  );
+
+  it("leaves the squash staged, and says so, when the edit is in a file it changed", async () => {
+    const { w, pre } = await ready();
+    hook(w, "echo edited > a.txt");
+    const r = await integrate(w);
+    expect(r.out, r.err).toContain(`RESULT ${ID}/T1 COMMIT_FAILED`);
+    expect(await w.head()).toBe(pre);
+    expect(readFileSync(join(w.repo, "a.txt"), "utf8")).toBe("edited\n");
+    expect(await w.git(w.repo, "diff", "--cached", "--name-only")).toBe("a.txt");
+    expect(r.err).toContain("still staged");
+    expect(r.err).toContain("git reset --merge");
+  });
+});
+
+describe.concurrent("request.sh sync and pr: a conflict with main loses no work", () => {
+  const argsFor = async (w: World, how: string) =>
+    how === "sync"
+      ? ["sync", ID]
+      : prArgs(w, ...(how === "pr --commit" ? ["--commit", await w.head()] : []));
+  const content = (w: World, file: string) => readFileSync(join(w.repo, file), "utf8");
+  const merging = (w: World) => existsSync(join(w.repo, ".git", "MERGE_HEAD"));
+  const lockfileConflict = async (w: World) => {
+    await w.taskBranch("task-b", "pnpm-lock.yaml", "ours\n");
+    expect((await w.req(["integrate", ID, "T2", "task-b", "chore: deps"])).out).toContain("MERGED");
+    await w.pushMain({ "pnpm-lock.yaml": "theirs\n", "m.txt": "main\n" });
+  };
+  const keptEdit = async (w: World, r: Ran, head: string, file: string) => {
+    expect(r.code).toBe(1);
+    expect(r.out, r.err).toContain(`CONFLICT_FILE ${file}`);
+    expect(r.out).toContain(`RESULT ${ID} CONFLICT`);
+    expect(r.err).toContain("Uncommitted edits were kept");
+    expect(content(w, "README.md")).toBe("edited\n");
+    expect(await w.git(w.repo, "status", "--porcelain")).toBe("M README.md");
+    expect(await w.head()).toBe(head);
+    expect(merging(w)).toBe(false);
+  };
+
+  it.each(["sync", "pr", "pr --commit"])("%s keeps an edit made during the fetch", async (how) => {
+    const w = await withTask();
+    await w.pushMain({ "a.txt": "main a\n" });
+    const head = await w.head();
+    const env = await wrapper(w, "git", [
+      `[ "$1" = fetch ] && once sh -c 'echo edited > README.md'`,
+    ]);
+    const r = await w.req(await argsFor(w, how), w.repo, env);
+    await keptEdit(w, r, head, "a.txt");
+  });
+
+  it.each(["sync", "pr", "pr --commit"])(
+    "%s keeps an edit made while the lockfile rebuild failed",
+    async (how) => {
+      const w = await withTask();
+      await lockfileConflict(w);
+      const head = await w.head();
+      const r = await w.req(await argsFor(w, how), w.repo, {
+        TEAM_LOCKFILE_CMD: "echo edited > README.md; false",
+      });
+      await keptEdit(w, r, head, "pnpm-lock.yaml");
+    },
+  );
+
+  it.each(["sync", "pr", "pr --commit"])(
+    "%s leaves the merge under way when the edit is in a file it changed, and says how to get out",
+    async (how) => {
+      const w = await withTask();
+      await lockfileConflict(w);
+      const head = await w.head();
+      const r = await w.req(await argsFor(w, how), w.repo, {
+        TEAM_LOCKFILE_CMD: "echo edited > m.txt; false",
+      });
+      expect(r.code).toBe(1);
+      expect(r.out, r.err).toContain(`RESULT ${ID} REFUSED dirty`);
+      expect(content(w, "m.txt")).toBe("edited\n");
+      expect(merging(w)).toBe(true);
+      expect(await w.head()).toBe(head);
+      expect(r.err).toContain("still under way");
+      expect(r.err).toContain("git checkout -- <file>");
+      expect(r.err).toContain("git merge --abort");
+      expect(r.err).not.toMatch(/commit (it|or)/i);
+      expect(w.ghCalls()).toBe("");
+      // The advice works.
+      await w.git(w.repo, "checkout", "-q", "--", "m.txt");
+      await w.git(w.repo, "merge", "--abort");
+      expect(await w.git(w.repo, "status", "--porcelain")).toBe("");
+    },
+  );
+});
+
+describe.concurrent("request.sh sync and pr: a merge that someone else started", () => {
+  const argsFor = async (w: World, how: string) =>
+    how === "sync"
+      ? ["sync", ID]
+      : prArgs(w, ...(how === "pr --commit" ? ["--commit", await w.head()] : []));
+  const content = (w: World, file: string) => readFileSync(join(w.repo, file), "utf8");
+
+  /**
+   * build/<id> and a branch `side` that conflict in `file`, main moved on, and another session that merges
+   * `side` when git is called as `when` says, writes its solution and edits README.md.
+   */
+  const otherSession = async (file: string, when: string) => {
+    const w = await withTask();
+    const wt = join(w.tmp, "wt-side");
+    await w.git(w.repo, "worktree", "add", "-q", "-b", "side", wt, BR);
+    await w.commit(wt, { [file]: "side\n" });
+    await w.commit(w.repo, { [file]: "ours\n" });
+    await w.pushMain({ "m.txt": "main\n" });
+    const env = await wrapper(w, "git", [
+      `[ ${when} ] && once sh -c '"$0" merge -q side; echo solved > ${file}; echo edited > README.md' "$REAL"`,
+    ]);
+    return { w, env, side: await w.head(wt) };
+  };
+  const untouched = async (w: World, r: Ran, side: string, head: string, file: string) => {
+    expect(r.code).toBe(1);
+    expect(r.out, r.err).toContain(`RESULT ${ID} REFUSED dirty`);
+    expect(await w.git(w.repo, "rev-parse", "MERGE_HEAD")).toBe(side);
+    expect(content(w, file)).toBe("solved\n");
+    expect(content(w, "README.md")).toBe("edited\n");
+    expect(await w.head()).toBe(head);
+    expect(r.err).toContain("a merge that this command did not start");
+    expect(r.err).not.toContain("were kept");
+    expect(r.err).not.toContain("git merge --abort");
+    expect(r.err).not.toContain("still under way");
+    expect(w.ghCalls()).toBe("");
+  };
+
+  const moments = [
+    ["during the fetch", '"$1" = fetch'],
+    ["right before its own merge", `"$*" = "${MERGE_MAIN}"`],
+  ] as const;
+  const cases = ["sync", "pr", "pr --commit"].flatMap((how) =>
+    moments.map(([moment, when]) => [how, moment, when] as const),
+  );
+
+  it.each(cases)("%s leaves one started %s as it is", async (how, _, when) => {
+    const { w, env, side } = await otherSession("b.txt", when);
+    const head = await w.head();
+    const r = await w.req(await argsFor(w, how), w.repo, env);
+    await untouched(w, r, side, head, "b.txt");
+  });
+
+  it.each(["sync", "pr", "pr --commit"])(
+    "%s leaves another session's own merge of origin/main as it is",
+    async (how) => {
+      const w = await withTask();
+      await w.commit(w.repo, { "b.txt": "ours\n" });
+      const main = await w.pushMain({ "b.txt": "main\n" });
+      const head = await w.head();
+      // After the fetch, so both merge the same commit: only the look before the merge can tell them apart.
+      const env = await wrapper(w, "git", [
+        `[ "$*" = "merge-base --is-ancestor refs/remotes/origin/main HEAD" ] && once sh -c '"$0" merge -q refs/remotes/origin/main; echo solved > b.txt; echo edited > README.md' "$REAL"`,
+      ]);
+      const r = await w.req(await argsFor(w, how), w.repo, env);
+      await untouched(w, r, main, head, "b.txt");
+    },
+  );
+
+  it.each(cases)(
+    "%s neither commits nor pushes a lockfile merge started %s",
+    async (how, _, when) => {
+      const { w, env, side } = await otherSession("pnpm-lock.yaml", when);
+      const head = await w.head();
+      const origin = await w.remoteSha(BR);
+      const r = await w.req(await argsFor(w, how), w.repo, { ...env, TEAM_LOCKFILE_CMD: "true" });
+      await untouched(w, r, side, head, "pnpm-lock.yaml");
+      expect(await w.remoteSha(BR)).toBe(origin);
+    },
+  );
 });
 
 describe.concurrent("request.sh sync and push", () => {
