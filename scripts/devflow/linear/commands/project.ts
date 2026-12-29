@@ -17,7 +17,9 @@ import {
   liveWorkspace,
   milestonesOf,
   NotKnown,
+  notFinished,
   projectExists,
+  projectStatusType,
   QUEUED,
   sendWrite,
   usesRememberedIds,
@@ -98,7 +100,8 @@ async function create(ctx: Ctx, args: string[]): Promise<void> {
   const input = { name, teamIds: [teamId], ...(content === undefined ? {} : { content }) };
   const clientId = ctx.newId();
   const write = { op: "projectCreate" as const, ref: quoted(name), what: "new project" };
-  await send(ctx, client, ids, { ...write, input, clientId }, "created");
+  const done = 'created, not started; "linear next" looks at it only after "linear project start"';
+  await send(ctx, client, ids, { ...write, input, clientId }, done);
 }
 
 async function update(ctx: Ctx, args: string[]): Promise<void> {
@@ -186,29 +189,35 @@ async function milestone(ctx: Ctx, args: string[]): Promise<void> {
   await send(ctx, client, ids, { ...write, input, clientId }, done);
 }
 
-/** Completing needs a live look at what is left, so it is sent at once or not at all. */
-async function complete(ctx: Ctx, args: string[]): Promise<void> {
+type StatusChange = {
+  op: "projectUpdate" | "projectStart";
+  what: string;
+  /** The word of the answer: what the project is after it. */
+  done: "completed" | "started";
+  /** The status to set, or null when the project has one of this type and nothing is sent. */
+  statusFor(client: LinearClient, ids: Ids, id: string, ref: string): Promise<string | null>;
+};
+
+/** A change of status needs a live look at the project, so it is sent at once or not at all. */
+async function changeStatus(ctx: Ctx, args: string[], change: StatusChange): Promise<void> {
   const [name] = parse(args, 1).plain as [string];
   const { client, ids } = connect(ctx);
   const workspace = await liveWorkspace(ctx, ids);
-  await ctx.state.lock(QUEUE_LOCK, async () => {
+  const answered = await ctx.state.lock(QUEUE_LOCK, async () => {
     // A change that waits may add an issue to the project.
     if (queued(ctx.state).some((e) => e.workspace === workspace)) {
       throw new Failure("older changes are still waiting to be sent; nothing was changed");
     }
+    const already = `is ${change.done} already`;
     const { id, statusId } = await beforeWrite(async () => {
       const id = await ids.project(name);
-      const left = (await issuesOf(client, id, true)).length;
-      if (left > 0) {
-        const issues = left === 1 ? "1 unfinished issue" : `${left} unfinished issues`;
-        throw new Refusal(`${quoted(name)} still has ${issues}; not completed`);
-      }
-      return { id, statusId: await ids.projectStatus("completed") };
+      return { id, statusId: await change.statusFor(client, ids, id, quoted(name)) };
     });
+    if (statusId === null) return already;
     const write = {
-      op: "projectUpdate" as const,
+      op: change.op,
       ref: quoted(name),
-      what: "completion",
+      what: change.what,
       id,
       input: { statusId },
     };
@@ -219,11 +228,14 @@ async function complete(ctx: Ctx, args: string[]): Promise<void> {
       attempted: false,
     });
     if (result.rejected && usesRememberedIds(write)) ids.forget();
-    if (result.status === "done") return;
+    if (result.status === "done") {
+      // Linear may answer a change without the record.
+      return (result.returned as { already?: true } | null)?.already ? already : change.done;
+    }
     const { error } = result;
     if ((result.status === "keep" && result.maybeWritten) || error instanceof NotKnown) {
       throw new Failure(
-        `it is not known whether ${quoted(name)} was completed; look at the project in Linear before you run the command again`,
+        `it is not known whether ${quoted(name)} was ${change.done}; look at the project in Linear before you run the command again`,
       );
     }
     if (error instanceof LinearError && error.kind === "unreachable") {
@@ -231,11 +243,39 @@ async function complete(ctx: Ctx, args: string[]): Promise<void> {
     }
     throw error;
   });
-  ok(ctx, quoted(name), "completed");
+  ok(ctx, quoted(name), answered);
 }
+
+const complete = (ctx: Ctx, args: string[]) =>
+  changeStatus(ctx, args, {
+    op: "projectUpdate",
+    what: "completion",
+    done: "completed",
+    async statusFor(client, ids, id, ref) {
+      const left = (await issuesOf(client, id, true)).length;
+      if (left > 0) {
+        const issues = left === 1 ? "1 unfinished issue" : `${left} unfinished issues`;
+        throw new Refusal(`${ref} still has ${issues}; not completed`);
+      }
+      return ids.projectStatus("completed");
+    },
+  });
+
+const start = (ctx: Ctx, args: string[]) =>
+  changeStatus(ctx, args, {
+    op: "projectStart",
+    what: "start",
+    done: "started",
+    async statusFor(client, ids, id, ref) {
+      const type = await projectStatusType(client, id);
+      notFinished(ref, type);
+      return type === "started" ? null : ids.projectStatus("started");
+    },
+  });
 
 const ACTIONS: Record<string, (ctx: Ctx, args: string[]) => Promise<void>> = {
   create,
+  start,
   update,
   milestones,
   milestone,
@@ -246,16 +286,20 @@ export const command: Command = {
   needsConfig: true,
   live: true,
   usage: `  project create "NAME" [--body FILE]
+  project start "NAME"
   project update "NAME" FILE [--health onTrack|atRisk|offTrack]
   project milestones "NAME"
   project milestone "NAME" "TITLE" [--date YYYY-MM-DD]
   project complete "NAME"
+  start lets next see the project's issues; a completed or canceled project stays as it is
   update posts a status update; complete is refused while unfinished issues remain
   Example: project milestone "Harbor" "Beta" --date 2026-03-31`,
   async run(ctx, [action, ...args]) {
     const run = Object.hasOwn(ACTIONS, action ?? "") ? ACTIONS[action as string] : undefined;
     if (run === undefined) {
-      throw new UsageError("project takes create, update, milestones, milestone or complete");
+      throw new UsageError(
+        "project takes create, start, update, milestones, milestone or complete",
+      );
     }
     await run(ctx, args);
   },

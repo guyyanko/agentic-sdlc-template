@@ -446,6 +446,8 @@ input IssueFilter {
   project: NullableProjectFilter
   projectMilestone: NullableProjectMilestoneFilter
   updatedAt: DateComparator
+  archivedAt: NullableDateComparator
+  or: [IssueFilter!]
 }
 
 input IssueLabelCollectionFilter {
@@ -571,6 +573,10 @@ input NullableStringComparator {
   in: [String!]
   nin: [String!]
   null: Boolean
+}
+
+input NullableDateComparator {
+  gte: DateTimeOrDuration
 }
 
 input DateComparator {

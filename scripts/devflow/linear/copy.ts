@@ -24,6 +24,11 @@ export function readCopy(ctx: Ctx): Copy | null {
 const newer = (mark: string | null, time: string) =>
   mark === null || Date.parse(time) > Date.parse(mark) ? time : mark;
 
+/** Changed or archived since `mark`: deleting and archiving do not move `updatedAt`. */
+const changedSince = (mark: string) => ({
+  or: [{ updatedAt: { gte: mark } }, { archivedAt: { gte: mark } }],
+});
+
 /**
  * Read what changed since the mark, or everything: on first use, after
  * `limits.fullRefreshHours`, and when the team or the workspace changed. Nothing is written,
@@ -37,7 +42,7 @@ export function refreshCopy(ctx: Ctx, client: LinearClient): Promise<Copy> {
     const stale = !(age >= 0 && age < ctx.config.limits.fullRefreshHours * 3_600_000);
     let since = old === null || stale ? null : old.mark;
     const read = () =>
-      readIssues(ctx, client, since === null ? {} : { updatedAt: { gte: since } }, {
+      readIssues(ctx, client, since === null ? {} : changedSince(since), {
         includeArchived: true,
         orderBy: "updatedAt",
       });

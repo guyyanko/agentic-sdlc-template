@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as stateModule from "../../../../scripts/devflow/core/state.ts";
@@ -323,8 +323,76 @@ describe("doc get", () => {
     const r = await get(t);
     expect(r.code).toBe(0);
     expect(r.err).toContain("cannot replace the document");
-    expect(read(t, "got.md")).toBe("token [key] here");
+    expect(read(t, "got.md")).toBe("token [key] here\n");
     expect(existsSync(t.stateFile("fetched"))).toBe(false);
     expect((await put(t, "Mine\n")).out).toMatch(/^REFUSED "Notes" holds a Linear key/);
+  });
+});
+
+/** Sends the file that `get` saved, as it is now. */
+const sendBack = (t: Rig) => t.run("doc", "put", "Harbor", "Notes", "got.md");
+
+describe("the line end of a fetched document", () => {
+  it("lets a line added after the file stand on its own, and sends no extra line end", async () => {
+    const t = rigged();
+    add(t, 1, { content: "Old text" });
+    await get(t);
+    appendFileSync(join(t.cwd, "got.md"), "New\n");
+    expect((await sendBack(t)).out).toBe('OK "Notes" updated (12 characters)\n');
+    expect(contents(t)).toEqual(["Old text\nNew"]);
+  });
+
+  it("takes off only one line end, so that added blank lines are kept", async () => {
+    const t = rigged();
+    add(t, 1, { content: "Old text" });
+    await get(t);
+    appendFileSync(join(t.cwd, "got.md"), "\n\n");
+    expect((await sendBack(t)).code).toBe(0);
+    expect(contents(t)).toEqual(["Old text\n\n"]);
+  });
+
+  it.each([
+    ["no line end", "Old text", "Old text\n", 8],
+    ["one line end", "Old text\n", "Old text\n", 9],
+    ["two line ends", "Old text\n\n", "Old text\n\n", 10],
+  ])("keeps a text with %s, byte for byte, when it is sent back", async (_name, ...row) => {
+    const [live, file, count] = row;
+    const t = rigged();
+    add(t, 1, { content: live });
+    const got = await get(t);
+    expect(got.out).toBe(`OK "Notes" saved to got.md (${count} characters)\n`);
+    expect(got.err).toBe("");
+    expect(read(t, "got.md")).toBe(file);
+    expect(fetched(t)[join(realpathSync(t.cwd), "got.md")]?.hash).toBe(stateModule.textHash(live));
+    expect((await sendBack(t)).out).toBe(`OK "Notes" updated (${count} characters)\n`);
+    expect(contents(t)).toEqual([live]);
+  });
+
+  it("saves an empty text as an empty file", async () => {
+    const t = rigged();
+    add(t, 1, { content: "" });
+    const got = await get(t);
+    expect(got.err).toBe("");
+    expect(read(t, "got.md")).toBe("");
+    expect(fetched(t)[join(realpathSync(t.cwd), "got.md")]?.hash).toBe(stateModule.textHash(""));
+  });
+
+  it("keeps the line end of a file that replaces an empty text", async () => {
+    const t = rigged();
+    add(t, 1, { content: "" });
+    await get(t);
+    appendFileSync(join(t.cwd, "got.md"), "New\n");
+    expect((await sendBack(t)).code).toBe(0);
+    expect(contents(t)).toEqual(["New\n"]);
+  });
+
+  it("still refuses the fetched file when the text changed in Linear", async () => {
+    const t = rigged();
+    const document = add(t, 1, { content: "Old text" });
+    await get(t);
+    document.content = "Old text\n";
+    expect((await sendBack(t)).out).toMatch(/^REFUSED "Notes" changed in Linear/);
+    expect(contents(t)).toEqual(["Old text\n"]);
+    expect(asked(t, UPDATE)).toEqual([]);
   });
 });

@@ -221,6 +221,26 @@ describe("linear show ID body", () => {
     });
   });
 
+  it.each([
+    ["no line end", "Made-up text", "Made-up text\n"],
+    ["one line end", "Made-up text\n", "Made-up text\n"],
+    ["two line ends", "Made-up text\n\n", "Made-up text\n\n"],
+    ["nothing in it", "", ""],
+  ])(
+    "saves a text with %s with a line end only where one is missing",
+    async (_name, live, file) => {
+      const s = await setup();
+      issue(s.world, 14).description = live;
+      const r = await s.run("linear show ACME-14 body");
+      expect(r.err).toBe("");
+      expect(read(printed(r))).toBe(file);
+      const fetched = JSON.parse(read(stateFolder(s), "fetched.json")) as {
+        files: Record<string, { hash: string }>;
+      };
+      expect(fetched.files[realpathSync(printed(r))]?.hash).toBe(stateModule.textHash(live));
+    },
+  );
+
   it("does not remember a text that the file could not hold as it is", async () => {
     const s = await setup();
     const shaped = ["lin", "api", "x".repeat(40)].join("_");
@@ -230,7 +250,7 @@ describe("linear show ID body", () => {
     expect(r.err).toBe(
       "note: a key-like text is [key] in the file, so it cannot replace the description\n",
     );
-    expect(read(printed(r))).toBe("token [key] here");
+    expect(read(printed(r))).toBe("token [key] here\n");
     expect(existsSync(join(stateFolder(s), "fetched.json"))).toBe(false);
   });
 
@@ -241,7 +261,7 @@ describe("linear show ID body", () => {
     issue(s.world, 14).description = `see ${link(shaped)} and ${link(KEY)}`;
     const r = await s.run("linear show ACME-14 body");
     expect(r.code).toBe(0);
-    expect(read(printed(r))).toBe(`see ${link("[key]")} and ${link("[key]")}`);
+    expect(read(printed(r))).toBe(`see ${link("[key]")} and ${link("[key]")}\n`);
   });
 
   it("makes no path from a title, whatever it holds", async () => {

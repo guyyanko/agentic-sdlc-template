@@ -119,7 +119,7 @@ It refuses:
 - a task branch that is `main` or a `build/*` branch, and a branch whose diff touches `.build/`;
 - a branch that contains a SHA listed in `resets` (the merge-reset trap), and prints the `git rebase --onto` fix.
 
-**Only `RESULT … MERGED <sha>` means merged.** `CHECK_FAILED <log>` means the merge was undone and its SHA listed in `resets`. What to do for each answer: `.claude/skills/build/sizes.md`, "Integrate".
+**Only `RESULT … MERGED <sha>` means merged.** `CHECK_FAILED <log>`: its SHA is in `resets`; the merge was undone unless stderr says it was left. Answers: `.claude/skills/build/sizes.md`, "Integrate".
 
 ### Keeping up with `main`: `request.sh sync`
 

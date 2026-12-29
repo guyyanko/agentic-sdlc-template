@@ -460,6 +460,28 @@ cmd_cleanup() {
 }
 
 # ---- integrate ----
+unsquash() { # branch: take the squash back out of the index and the files; an unstaged edit stays
+  git reset --merge -q 2>/dev/null && return 0
+  err "The merge of $1 is still staged here: an uncommitted edit is in a file it changed. Copy that edit outside the checkout, run: git checkout -- <file>; then: git reset --merge"
+}
+# After a failed check: take the squash commit <sha> off build/<id>, and only it. Commits made on top of it and
+# uncommitted edits stay; when that cannot be done, nothing changes and stderr says what to do.
+undo_squash() { # id pre sha
+  local rb="build/$1"
+  if ! git merge-base --is-ancestor "$3" "refs/heads/$rb" 2>/dev/null; then
+    err "$rb no longer has $3, the merge that failed the check, so nothing was changed. Look at git log before going on."
+    return 0
+  fi
+  if [ "$(cur_branch)" = "$rb" ]; then
+    if [ "$(git rev-parse HEAD)" = "$3" ]; then
+      git reset --keep -q "$2" && return 0
+    elif [ -z "$(git rev-list --merges "$3..HEAD")" ]; then
+      git rebase -q --no-autostash --no-update-refs --onto "$2" "$3" >/dev/null 2>&1 && return 0
+      git rebase --abort >/dev/null 2>&1
+    fi
+  fi
+  err "The failed merge $3 is still on $rb; nothing was thrown away. Once edits are committed or put aside, run on $rb: git rebase --onto $2 $3"
+}
 integrate_one() { # id task branch title keep -> 0 merged, 1 not
   local id=$1 tn=$2 br=$3 title=$4 keep=$5 rb="" tag="" ok=1
   rb="build/$id"
@@ -474,7 +496,7 @@ integrate_one() { # id task branch title keep -> 0 merged, 1 not
   [ "$ok" = 1 ]
 }
 integrate_locked() {
-  local id=$1 tn=$2 br=$3 title=$4 keep=$5 rb="" tag="" dir="" sha="" wt="" clean_title="" msg="" logf="" tree="" note="" rc=0
+  local id=$1 tn=$2 br=$3 title=$4 keep=$5 rb="" tag="" dir="" pre="" sha="" wt="" clean_title="" msg="" logf="" tree="" note="" rc=0
   rb="build/$id"
   tag="$id/$tn"
   dir=$(req_dir "$id")
@@ -489,7 +511,9 @@ integrate_locked() {
   if [ -f "$dir/resets" ]; then
     while read -r sha; do
       [ -n "$sha" ] || continue
-      if git merge-base --is-ancestor "$sha" "refs/heads/$br" 2>/dev/null; then
+      # One still on build/<id> (a failed merge that was left there) is part of every new branch: not a trap.
+      if git merge-base --is-ancestor "$sha" "refs/heads/$br" 2>/dev/null \
+        && ! git merge-base --is-ancestor "$sha" "refs/heads/$rb" 2>/dev/null; then
         res "$tag REFUSED reset_trap $sha"
         wt=$(wt_of "$br")
         echo "fix: git -C ${wt:-<worktree of $br>} rebase --onto $rb $sha"
@@ -500,14 +524,15 @@ integrate_locked() {
   err "Commits to merge from $br:"
   git log --oneline "refs/heads/$rb..refs/heads/$br" >&2
   bash "$HERE/load.sh" wait-merge || { res "$tag LOAD_TIMEOUT"; return 1; }
+  # That wait can take minutes: look again.
+  if [ "$(cur_branch)" != "$rb" ] || dirty; then res "$tag REFUSED dirty"; return 1; fi
   if ! git merge --squash "refs/heads/$br" >/dev/null 2>&1; then
-    git merge --abort >/dev/null 2>&1 || git reset --hard -q HEAD
-    git reset --hard -q HEAD
+    unsquash "$br"
     res "$tag CONFLICT"
     return 1
   fi
   if git diff --cached --quiet; then
-    git reset --hard -q HEAD
+    unsquash "$br"
     res "$tag NOTHING"
     return 1
   fi
@@ -519,11 +544,13 @@ integrate_locked() {
 $TEAM_COMMIT_TRAILER"
   fi
   if ! git commit -q -m "$msg"; then
-    git reset --hard -q HEAD
+    unsquash "$br"
     res "$tag COMMIT_FAILED"
     return 1
   fi
   sha=$(git rev-parse HEAD)
+  # The parent, not what HEAD was before the merge: a commit made between the two must stay.
+  pre=$(git rev-parse "$sha^")
   logf="$dir/logs/integrate-$tn.log"
   tree=$(git rev-parse "HEAD^{tree}")
   if tree_checked "$id" "$tree"; then
@@ -532,7 +559,7 @@ $TEAM_COMMIT_TRAILER"
   else
     if ! run_check "$logf"; then
       echo "$sha" >> "$dir/resets"
-      git reset --hard -q HEAD~1
+      undo_squash "$id" "$pre" "$sha"
       log_event "$id" "integrate $tn check_failed $sha"
       res "$tag CHECK_FAILED $logf"
       return 1
@@ -615,12 +642,19 @@ follow_remote() { # id -> 0 fine (fast-forwarded when origin's build/<id> only a
   return 1
 }
 MERGE_STATE=""
-# Returns 0 (MERGE_STATE up_to_date|merged), 1 conflict (CONFLICT_FILE lines printed, tree as before), 2 git did not
-# start the merge (git's own words on stderr, nothing touched).
+# Returns 0 (MERGE_STATE up_to_date|merged), 1 conflict (CONFLICT_FILE lines printed, the merge taken back, uncommitted
+# edits kept), 2 git did not start the merge (git's own words on stderr, nothing touched), or a merge someone else
+# started is under way (MERGE_STATE foreign, nothing touched), or a conflicting one of ours could not be taken back
+# without touching an edit (MERGE_HEAD is there, nothing reset).
 merge_main() { # id
   local id=$1 files="" logl="" f="" why=""
   MERGE_STATE=up_to_date
   git merge-base --is-ancestor refs/remotes/origin/main HEAD && return 0
+  # Someone may have started a merge since the checkout was looked at: it is not ours to commit or take back.
+  if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    MERGE_STATE=foreign
+    return 2
+  fi
   if why=$(git merge -q --no-edit refs/remotes/origin/main 2>&1); then
     MERGE_STATE=merged
     log_event "$id" "merged origin/main $(git rev-parse refs/remotes/origin/main)"
@@ -630,6 +664,11 @@ merge_main() { # id
   if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
     printf '%s\n' "$why" | head -4 >&2
     log_event "$id" "git did not merge origin/main"
+    return 2
+  fi
+  # The same, started between that look and our merge: MERGE_HEAD is not what we asked git to merge.
+  if [ "$(git rev-parse MERGE_HEAD)" != "$(git rev-parse refs/remotes/origin/main)" ]; then
+    MERGE_STATE=foreign
     return 2
   fi
   files=$(git -c core.quotePath=false diff --name-only --diff-filter=U)
@@ -647,8 +686,11 @@ merge_main() { # id
     fi
     err "Rebuilding pnpm-lock.yaml failed (log $logl)."
   fi
-  git merge --abort >/dev/null 2>&1 || git reset --hard -q HEAD
-  [ -z "$(git status --porcelain)" ] || git reset --hard -q HEAD
+  if ! git merge --abort >/dev/null 2>&1; then
+    log_event "$id" "merge of origin/main conflicted and could not be taken back"
+    return 2
+  fi
+  ! dirty || err "Uncommitted edits were kept."
   while IFS= read -r f; do
     [ -n "$f" ] && echo "CONFLICT_FILE $f"
   done <<EOF
@@ -658,7 +700,13 @@ EOF
   return 1
 }
 merge_refused() { # id -> exits: what to say when merge_main returned 2
-  if dirty; then
+  if [ "$MERGE_STATE" = foreign ]; then
+    res "$1 REFUSED dirty"
+    err "origin/main was not merged: a merge that this command did not start is under way in this checkout. Nothing was touched. Finish or abort it where it was started, then run again."
+  elif git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    res "$1 REFUSED dirty"
+    err "The merge of origin/main is still under way: a file it changed has an edit, so git could not take it back. Copy that edit outside the checkout, run: git checkout -- <file>; then: git merge --abort; then this command again."
+  elif dirty; then
     res "$1 REFUSED dirty"
     err "origin/main was not merged: there is uncommitted work. Nothing was reset. Commit or remove it, then run again."
   else
@@ -699,11 +747,11 @@ still_at() { # id sha -> 0 when build/<id> is checked out, at <sha>, with nothin
   [ "$(cur_branch)" = "build/$1" ] && [ "$(git rev-parse HEAD)" = "$2" ] && ! dirty
 }
 # After a failed check: build/<id> goes back to <pre> only while it still is <checked>, so that a commit made during
-# the check is never thrown away. <how> is --hard, or --keep to leave an uncommitted edit too.
-undo_merge() { # id pre checked how -> 1 when the branch stays as it is, and stderr says so
+# the check is never thrown away; --keep leaves an uncommitted edit too.
+undo_merge() { # id pre checked -> 1 when the branch stays as it is, and stderr says so
   if [ "$(cur_branch)" = "build/$1" ] && [ "$(git rev-parse HEAD)" = "$3" ]; then
     [ "$2" = "$3" ] && return 0
-    git reset "$4" -q "$2" && return 0
+    git reset --keep -q "$2" && return 0
   fi
   err "build/$1 changed during the check, so it was left as it is and nothing was thrown away."
   return 1
@@ -768,7 +816,7 @@ cmd_sync() {
   if [ "$MERGE_STATE" = merged ]; then
     checked=$(git rev-parse HEAD)
     if ! check_tree "$id" "$logf" sync; then
-      if undo_merge "$id" "$pre" "$checked" --hard; then
+      if undo_merge "$id" "$pre" "$checked"; then
         log_event "$id" "sync check_failed, reset to $pre"
       else
         log_event "$id" "sync check_failed, branch left as it is"
@@ -794,7 +842,7 @@ cmd_sync() {
 # ---- pr ----
 cmd_pr() {
   local id=${1:-} title="" body="" rb="" dir="" logf="" pre="" rc=0 view="" pstate="" url=""
-  local commit="" pinned=0 mainsha="" head="" how=--hard
+  local commit="" pinned=0 mainsha="" head=""
   [ -n "$id" ] || { usage >&2; exit 2; }
   need_id "$id"
   shift
@@ -809,7 +857,6 @@ cmd_pr() {
   if [ "$pinned" = 1 ]; then
     if ! [[ "$commit" =~ ^[0-9a-fA-F]{40}$ ]]; then err "--commit takes a full commit id: 40 hex digits."; exit 2; fi
     commit=$(printf '%s' "$commit" | tr 'A-F' 'a-f')
-    how=--keep
   fi
   if ! [[ "$title" =~ $TITLE_RE ]]; then
     err "The title must look like 'feat(scope): what changed' (types: feat fix docs refactor test chore perf build ci)."
@@ -860,7 +907,7 @@ cmd_pr() {
   logf="$dir/logs/pr.log"
   if ! check_tree "$id" "$logf" pr ${commit:+"$head"}; then
     # Like sync: a failed check leaves build/<id> as it was before this command's merge.
-    undo_merge "$id" "$pre" "$head" "$how" || true
+    undo_merge "$id" "$pre" "$head" || true
     res "$id CHECK_FAILED $logf"
     exit 1
   fi

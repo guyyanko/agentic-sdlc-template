@@ -133,6 +133,8 @@ function resolvers(w: World) {
     number: (i, c) => compare(i.number, c),
     title: (i, c) => compare(i.title, c),
     updatedAt: (i, c) => compare(i.updatedAt, c),
+    archivedAt: (i, c) => compare(i.archivedAt, c),
+    or: (i, c) => (c as unknown[]).some((one) => matches(issueFields, i, one)),
     team: (i, c) => related(teamFields, maybe(w.teams, i.teamId), c),
     state: (i, c) => related(stateFields, maybe(w.states, i.stateId), c),
     labels: (i, c) => matches(labelSet, labelsOf(i), c),
@@ -558,6 +560,7 @@ function resolvers(w: World) {
       const issue = findIssue(input.issueId);
       const other = findIssue(input.relatedIssueId);
       if (issue.id === other.id) throw refuse("an issue cannot relate to itself");
+      if (issue.trashed || other.trashed) throw refuse("Could not modify trashed issue");
       const id = newId(w.relations, input.id);
       const at = tick();
       const relation = {

@@ -1,7 +1,7 @@
 // `devflow linear show`: one issue in a few lines, one "## Section", or the description in a file.
 import { readFileSync, realpathSync } from "node:fs";
 import type { Command, Ctx } from "../../core/context.ts";
-import { writeText } from "../../core/files.ts";
+import { toFileText, writeText } from "../../core/files.ts";
 import { knownKeys } from "../../core/key.ts";
 import { answer, clean, printCapped, Refusal, UsageError } from "../../core/output.ts";
 import { rememberFetched } from "../../core/state.ts";
@@ -139,10 +139,11 @@ async function body(ctx: Ctx, client: LinearClient, id: string): Promise<void> {
   const issue = await readNoted(ctx, client, id);
   // A new file each time: what is recorded for it is never renewed by another read.
   const name = `${issue.identifier}-body-${ctx.newId().slice(0, 8)}`;
-  const path = writeText(ctx, name, issue.description ?? "");
+  const text = toFileText(issue.description ?? "");
+  const path = writeText(ctx, name, text);
   // A file that differs from the text must not pass the "unchanged" check of a later write,
   // or "[key]" would replace what the description really holds.
-  if (readFileSync(path, "utf8") !== (issue.description ?? "")) {
+  if (readFileSync(path, "utf8") !== text) {
     ctx.err("note: a key-like text is [key] in the file, so it cannot replace the description");
   } else {
     // Two commands at once would otherwise lose one of the two entries.

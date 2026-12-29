@@ -14,7 +14,7 @@ function search(issues: Issue[], words: string[]): Issue[] {
   };
   const inTitle = (issue: Issue) => Number(holds(issue.title));
   return issues
-    .filter((i) => i.archivedAt === null)
+    .filter((i) => i.archivedAt === null && !i.trashed)
     .filter((i) => holds([i.identifier, i.title, i.description ?? "", labelNames(i)].join("\n")))
     .sort((a, b) => inTitle(b) - inTitle(a) || boardOrder(a, b));
 }

@@ -2,7 +2,7 @@
 // writing over a change that somebody else made.
 import { readFileSync } from "node:fs";
 import type { Command, Ctx } from "../../core/context.ts";
-import { readInputFile, writeOutput } from "../../core/files.ts";
+import { fromFileText, readInputFile, toFileText, writeOutput } from "../../core/files.ts";
 import { knownKeys } from "../../core/key.ts";
 import { clean, holdsKey, ok, Refusal, UsageError } from "../../core/output.ts";
 import { fetchedHash, rememberFetched, textHash } from "../../core/state.ts";
@@ -73,10 +73,11 @@ async function get(ctx: Ctx, where: string, title: string, file: string): Promis
     throw new Refusal(`no document "${clean(title, 60)}" on ${clean(where, 40)}`);
   }
   const content = document.content ?? "";
-  const saved = writeOutput(ctx, file, content);
+  const text = toFileText(content);
+  const saved = writeOutput(ctx, file, text);
   // A file that differs from the text must not pass the "unchanged" check of a later put,
   // or "[key]" would replace what the document really holds.
-  if (readFileSync(saved, "utf8") !== content) {
+  if (readFileSync(saved, "utf8") !== text) {
     ctx.err("note: a key-like text is [key] in the file, so it cannot replace the document");
   } else {
     await ctx.state.lock("fetched", async () =>
@@ -89,7 +90,7 @@ async function get(ctx: Ctx, where: string, title: string, file: string): Promis
 
 async function put(ctx: Ctx, where: string, title: string, file: string): Promise<void> {
   checkName(ctx, "title", title);
-  const { text: content, file: source } = readInputFile(ctx, file);
+  const { text, file: source } = readInputFile(ctx, file);
   const { client, ids } = connect(ctx);
   await writeWorkspace(ctx, ids);
   const { parent, document } = await beforeWrite(async () => {
@@ -99,6 +100,8 @@ async function put(ctx: Ctx, where: string, title: string, file: string): Promis
   const ref = `"${clean(title, 60)}"`;
   let id: string;
   let hash: string;
+  // A new document gets the file as it is.
+  const content = document === null ? text : fromFileText(text, document.content);
   if (document === null) {
     id = ctx.newId();
     // Nothing was read; this only says which record the returned text belongs to.

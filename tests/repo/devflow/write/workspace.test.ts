@@ -54,6 +54,7 @@ const WRITES: [string, string[]][] = [
   ["project create", ["project", "create", "Pier", "--body", "note.md"]],
   ["project update", ["project", "update", "Harbor", "note.md"]],
   ["project milestone", ["project", "milestone", "Harbor", "M9"]],
+  ["project start", ["project", "start", "Lagoon"]],
   ["project complete", ["project", "complete", "Lagoon"]],
   ["claim", ["claim", "ACME-14", "--kind", "feat", "--area", "web"]],
 ];
@@ -312,6 +313,7 @@ describe("a workspace question that is not answered", SLOW, () => {
   it.each([
     ["claim", ["claim", "ACME-14", "--kind", "feat", "--area", "web"]],
     ["set assignee=", ["set", "ACME-14", "assignee=me"]],
+    ["project start", ["project", "start", "Lagoon"]],
     ["project complete", ["project", "complete", "Lagoon"]],
   ])("fails %s as before, with nothing queued", async (_, args) => {
     await warm();

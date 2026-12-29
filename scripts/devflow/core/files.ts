@@ -149,6 +149,14 @@ export function readInputFile(ctx: Ctx, path: string): { text: string; file: str
   return { text, file: target };
 }
 
+/** Linear's text as it goes into a file: with a line end, so that a line added after it stands alone. */
+export const toFileText = (text: string): string =>
+  text === "" || text.endsWith("\n") ? text : `${text}\n`;
+
+/** The text of a file that replaces `live`: without the one line end that `toFileText` added. */
+export const fromFileText = (text: string, live: string | null): string =>
+  live && !live.endsWith("\n") && text.endsWith("\n") ? text.slice(0, -1) : text;
+
 /** Text on its way to a file, without the key. */
 const withoutKeys = (ctx: Ctx, text: string) => redact(text, knownKeys(ctx.env, ctx.cwd));
 

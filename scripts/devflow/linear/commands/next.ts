@@ -67,7 +67,9 @@ async function run(ctx: Ctx, args: string[]): Promise<void> {
         });
   const project = currentProject(ordered, issues);
   if (project === null) {
-    ctx.out("NONE no started project has unfinished issues");
+    ctx.out(
+      'NONE no started project has unfinished issues; one that is not started is left out until "linear project start"',
+    );
     return;
   }
   const keys = knownKeys(ctx.env, ctx.cwd);
